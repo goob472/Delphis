@@ -9,7 +9,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "io.github.hiramrg.delphis"
+        applicationId = "io.github.hiramrg.delphis.wiki" // Fork test build: installs beside official Delphis
         minSdk = 29          // Android 10: multi-display launching + per-display focus
         targetSdk = 36       // Android 16. The Thor (Android 13) is unaffected: a target's rules apply only on that version and up
         // CI passes -PversionCode=<run number>, so every published build is newer than the last;
@@ -18,7 +18,7 @@ android {
         versionCode = code
         // CI passes -Pchannel=beta for the beta branch (Settings → Updates → Update channel).
         val channel = (project.findProperty("channel") as String?)?.takeIf { it == "beta" } ?: "stable"
-        versionName = if (channel == "beta") "1.0.$code-beta" else "1.0.$code"
+        versionName = if (channel == "beta") "wiki-$code-beta" else "wiki-$code"
         resValue("string", "build_channel", channel)
     }
 

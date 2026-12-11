@@ -24,15 +24,15 @@ import java.net.URL
  */
 class Updater(private val context: Context) {
     companion object {
-        const val APK_NAME = "Delphis.apk"
-        const val ACTION_INSTALL_STATUS = "io.github.hiramrg.delphis.INSTALL_STATUS"
+        const val APK_NAME = "DelphisWiki.apk"
+        const val ACTION_INSTALL_STATUS = "io.github.hiramrg.delphis.wiki.INSTALL_STATUS"
 
         /** The release tag of a channel: "latest" for Stable, "beta" for Beta (a GitHub pre-release). */
-        fun tag(channel: String) = if (channel == "beta") "beta" else "latest"
-        fun releaseApi(channel: String) = "https://api.github.com/repos/HiramRG/Delphis/releases/tags/${tag(channel)}"
-        fun releasePage(channel: String) = "https://github.com/HiramRG/Delphis/releases/tag/${tag(channel)}"
+        fun tag(channel: String) = "wiki-settings-latest"
+        fun releaseApi(channel: String) = "https://api.github.com/repos/goob472/Delphis/releases/tags/${tag(channel)}"
+        fun releasePage(channel: String) = "https://github.com/goob472/Delphis/releases/tag/${tag(channel)}"
         /** The channel's newest APK, for a download in the browser. */
-        fun apkUrl(channel: String) = "https://github.com/HiramRG/Delphis/releases/download/${tag(channel)}/$APK_NAME"
+        fun apkUrl(channel: String) = "https://github.com/goob472/Delphis/releases/download/${tag(channel)}/$APK_NAME"
         val RELEASE_PAGE get() = releasePage("stable")
         val APK_URL get() = apkUrl("stable")
 
