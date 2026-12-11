@@ -76,4 +76,10 @@ jobs:
           sed -i 's/^          //' notes.md
           git tag -f wiki-settings-latest && git push -f origin wiki-settings-latest
           gh release upload wiki-settings-latest dist/DelphisWiki.apk --clobber
-          gh release edit wiki-settings-latest --title "Delphis Fork (test build)" --notes-file notes.md --latest
+          gh release edit wiki-settings-latest --title "Delphis Fork (test build)" --notes-file notes.md --latest=false
+          # One release per build (tag wiki-<versionCode>): Obtainium compares release tags, and the fixed
+          # wiki-settings-latest tag never changes. The in-app updater keeps reading wiki-settings-latest.
+          git tag "wiki-$CODE" && git push origin "wiki-$CODE"
+          gh release create "wiki-$CODE" dist/DelphisWiki.apk --title "Delphis Fork build $CODE" --notes-file notes.md --latest
+          # Keep only the newest three per-build releases.
+          gh release list --limit 100 --json tagName,createdAt -q '.[]|select(.tagName|test("^wiki-[0-9]+$"))|.tagName' | sort -t- -k2 -n -r | tail -n +4 | while read -r t; do gh release delete "$t" --cleanup-tag -y; done
