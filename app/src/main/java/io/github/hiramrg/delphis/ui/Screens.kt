@@ -2825,7 +2825,7 @@ private fun FrontendSettings(act: MainActivity) {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.sidebar)
             .border(2.dp, c.cardBorder, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Text(FRONTEND_COMMAND, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+        Text(FRONTEND_COMMAND, fontSize = 8.sp, fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
     }
     WiiButton(if (copied) "Copied ✓" else "Copy command", onClick = {
         val cm = act.getSystemService(android.content.ClipboardManager::class.java)
