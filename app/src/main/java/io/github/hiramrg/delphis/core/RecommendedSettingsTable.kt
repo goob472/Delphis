@@ -289,10 +289,10 @@ object RecommendedSettingsTable {
             s("Video_Hacks", "EFBToTextureEnable", "False", "Store EFB Copies to Texture Only", "Off", "Show lens flares"),
             s("Video_Settings", "SafeTextureCacheColorSamples", "0", "Texture Cache Accuracy", "Safe", "Fixes map in Coin Runners Mode."),
         )),
-        Game("Mario Kart: Double Dash‼", listOf( // 85
+        Game("Mario Kart: Double Dash!!", listOf( // 85
             s("Video_Hacks", "EFBToTextureEnable", "False", "Store EFB Copies to Texture Only", "Off", "Correct lens flare effect and BBA kart flags"),
         )),
-        Game("Mario Kart: Double Dash‼ Bonus Disc", listOf( // 86
+        Game("Mario Kart: Double Dash!! Bonus Disc", listOf( // 86
             s("Video_Hacks", "EFBToTextureEnable", "False", "Store EFB Copies to Texture Only", "Off", "Avoid glitches in Mario Party 5 Demo"),
         )),
         Game("Mario Party 4", listOf( // 87

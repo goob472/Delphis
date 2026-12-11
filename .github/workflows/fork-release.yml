@@ -33,6 +33,13 @@ jobs:
         run: echo "CODE=$(( ${{ github.run_number }} + 2 ))" >> "$GITHUB_ENV"
       - name: Unit tests
         run: gradle :app:testDebugUnitTest
+      - name: Layout check screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: layout-check
+          path: app/build/layout-check/
+          if-no-files-found: ignore
       # The release lint check (lintVital) adds minutes and isn't needed for test builds.
       - name: Build release APK
         run: gradle :app:assembleRelease -PversionCode=$CODE -x lintVitalAnalyzeRelease -x lintVitalReportRelease -x lintVitalRelease
