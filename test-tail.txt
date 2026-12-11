@@ -1,0 +1,150 @@
+    [layout] 111 ms · tablet: Settings → Frontends
+    [layout] 133 ms · tablet: Settings → Updates
+    [layout] 127 ms · tablet: Settings → Diagnostics
+    [layout] 156 ms · tablet: Settings → Backup · Make a backup
+    [layout] 147 ms · tablet: Settings → Backup · Restore
+    [layout] 170 ms · tablet: Settings → Display · Xbox hints
+    [layout] 134 ms · tablet: Settings → Controls · Xbox hints
+    [layout] 149 ms · tablet: Diagnostics
+    [layout] 147 ms · tablet: Pop-up: update found
+    [layout] 151 ms · tablet: Pop-up: report a problem
+    [layout] 113 ms · tablet: Notice
+    [layout] 116 ms · tablet: Pop-up: no controller
+    [layout] 119 ms · tablet: Pop-up: check the controller
+    [layout] 113 ms · tablet: Pop-up: press A on a new controller
+    [layout] 121 ms · tablet: Pop-up: close games
+    [layout] 141 ms · tablet: Pop-up: add a controller, step 1
+    [layout] 120 ms · tablet: Pop-up: add a controller, step 2
+    [layout] 117 ms · tablet: Pop-up: add a controller, step 3
+    [layout] 131 ms · tablet: Settings → Controllers (testing the button)
+    [layout] 157 ms · tablet: Pop-up: game still open
+    [layout] 70 ms · bottom: starting In-game menu
+    [layout] 114 ms · bottom: In-game menu
+    [layout] 39 ms · phone: starting In-game menu
+    [layout] 76 ms · phone: In-game menu
+    [layout] 27 ms · tablet: starting In-game menu
+    [layout] 116 ms · tablet: In-game menu
+    [layout] 75 ms · bottom: starting In-game menu (GameCube)
+    [layout] 114 ms · bottom: In-game menu (GameCube)
+    [layout] 31 ms · phone: starting In-game menu (GameCube)
+    [layout] 88 ms · phone: In-game menu (GameCube)
+    [layout] 32 ms · tablet: starting In-game menu (GameCube)
+    [layout] 106 ms · tablet: In-game menu (GameCube)
+    [layout] 61 ms · bottom: starting In-game menu (many controls)
+    [layout] 106 ms · bottom: In-game menu (many controls)
+    [layout] 24 ms · phone: starting In-game menu (many controls)
+    [layout] 73 ms · phone: In-game menu (many controls)
+    [layout] 26 ms · tablet: starting In-game menu (many controls)
+    [layout] 98 ms · tablet: In-game menu (many controls)
+    [layout] 60 ms · bottom: starting In-game menu (trackpad)
+    [layout] 107 ms · bottom: In-game menu (trackpad)
+    [layout] 31 ms · phone: starting In-game menu · Xbox
+    [layout] 78 ms · phone: In-game menu · Xbox
+    [layout] 30 ms · tablet: starting In-game menu · Xbox
+    [layout] 148 ms · tablet: In-game menu · Xbox
+    [layout] 32 ms · phone: starting In-game menu (GameCube) · Xbox
+    [layout] 79 ms · phone: In-game menu (GameCube) · Xbox
+    [layout] 28 ms · tablet: starting In-game menu (GameCube) · Xbox
+    [layout] 101 ms · tablet: In-game menu (GameCube) · Xbox
+    [layout] 25 ms · phone: starting In-game menu (many controls) · Xbox
+    [layout] 77 ms · phone: In-game menu (many controls) · Xbox
+    [layout] 28 ms · tablet: starting In-game menu (many controls) · Xbox
+    [layout] 101 ms · tablet: In-game menu (many controls) · Xbox
+    [layout] 32 ms · phone: starting In-game menu · PlayStation
+    [layout] 88 ms · phone: In-game menu · PlayStation
+    [layout] 33 ms · tablet: starting In-game menu · PlayStation
+    [layout] 119 ms · tablet: In-game menu · PlayStation
+    [layout] 28 ms · phone: starting In-game menu · Switch Pro
+    [layout] 81 ms · phone: In-game menu · Switch Pro
+    [layout] 26 ms · tablet: starting In-game menu · Switch Pro
+    [layout] 100 ms · tablet: In-game menu · Switch Pro
+    [layout] 24 ms · phone: starting In-game menu · 8BitDo
+    [layout] 82 ms · phone: In-game menu · 8BitDo
+    [layout] 24 ms · tablet: starting In-game menu · 8BitDo
+    [layout] 100 ms · tablet: In-game menu · 8BitDo
+    [layout] 35 ms · phone: starting In-game Picture · Look · Xbox
+    [layout] 77 ms · phone: In-game Picture · Look · Xbox
+    [layout] 55 ms · tablet: starting In-game Picture · Look · Xbox
+    [layout] 125 ms · tablet: In-game Picture · Look · Xbox
+    [layout] 32 ms · phone: starting In-game Picture · Sharpness · Xbox
+    [layout] 85 ms · phone: In-game Picture · Sharpness · Xbox
+    [layout] 28 ms · tablet: starting In-game Picture · Sharpness · Xbox
+    [layout] 122 ms · tablet: In-game Picture · Sharpness · Xbox
+    [layout] 30 ms · bottom: starting In-game Picture · Look (Thor)
+    [layout] 76 ms · bottom: In-game Picture · Look (Thor)
+    [layout] 27 ms · bottom: starting In-game Picture · Sharpness (Thor)
+    [layout] 76 ms · bottom: In-game Picture · Sharpness (Thor)
+    [layout] 26 ms · bottom: starting In-game Picture · trackpad game (Thor)
+    [layout] 74 ms · bottom: In-game Picture · trackpad game (Thor)
+    [layout] 36 ms · phone: starting In-game Change controls · Xbox
+    [layout] 76 ms · phone: In-game Change controls · Xbox
+    [layout] 30 ms · tablet: starting In-game Change controls · Xbox
+    [layout] 101 ms · tablet: In-game Change controls · Xbox
+    [layout] 37 ms · bottom: starting In-game Change controls (Thor)
+    [layout] 100 ms · bottom: In-game Change controls (Thor)
+    [layout] 366 ms · tablet: starting In-game autosave not loaded · Xbox
+    [layout] 115 ms · tablet: In-game autosave not loaded · Xbox
+    [layout] 44 ms · bottom: starting In-game autosave not loaded (Thor)
+    [layout] 96 ms · bottom: In-game autosave not loaded (Thor)
+    [layout] 37 ms · bottom: starting In-game autosave not loaded, helper back (Thor)
+    [layout] 101 ms · bottom: In-game autosave not loaded, helper back (Thor)
+    [layout] 37 ms · bottom: starting In-game Achievements · Next up (Thor)
+    [layout] 82 ms · bottom: In-game Achievements · Next up (Thor)
+    [layout] 25 ms · phone: starting In-game Achievements · Next up
+    [layout] 74 ms · phone: In-game Achievements · Next up
+    [layout] 28 ms · tablet: starting In-game Achievements · Next up
+    [layout] 100 ms · tablet: In-game Achievements · Next up
+    [layout] 38 ms · bottom: starting In-game Achievements · All (Thor)
+    [layout] 77 ms · bottom: In-game Achievements · All (Thor)
+    [layout] 30 ms · phone: starting In-game Achievements · All
+    [layout] 75 ms · phone: In-game Achievements · All
+    [layout] 32 ms · tablet: starting In-game Achievements · All
+    [layout] 101 ms · tablet: In-game Achievements · All
+    [layout] 45 ms · bottom: starting In-game Achievements · Unlocked (Thor)
+    [layout] 87 ms · bottom: In-game Achievements · Unlocked (Thor)
+    [layout] 44 ms · phone: starting In-game Achievements · Unlocked
+    [layout] 86 ms · phone: In-game Achievements · Unlocked
+    [layout] 24 ms · tablet: starting In-game Achievements · Unlocked
+    [layout] 103 ms · tablet: In-game Achievements · Unlocked
+    [layout] 39 ms · phone: starting In-game Saves · Xbox
+    [layout] 76 ms · phone: In-game Saves · Xbox
+    [layout] 27 ms · tablet: starting In-game Saves · Xbox
+    [layout] 105 ms · tablet: In-game Saves · Xbox
+    [layout] 37 ms · phone: starting In-game Saves · Kept save · Xbox
+    [layout] 86 ms · phone: In-game Saves · Kept save · Xbox
+    [layout] 28 ms · phone: starting In-game Saves · Rename (keyboard) · Xbox
+    [layout] 102 ms · phone: In-game Saves · Rename (keyboard) · Xbox
+    [layout] 27 ms · tablet: starting In-game Saves · Rename (keyboard) · Xbox
+    [layout] 124 ms · tablet: In-game Saves · Rename (keyboard) · Xbox
+    [layout] 41 ms · bottom: starting In-game Saves · Kept save (Thor)
+    [layout] 78 ms · bottom: In-game Saves · Kept save (Thor)
+    [layout] 46 ms · bottom: starting In-game Saves · Delete kept save (Thor)
+    [layout] 75 ms · bottom: In-game Saves · Delete kept save (Thor)
+    [layout] 38 ms · bottom: starting In-game Saves · Rename (keyboard) (Thor)
+    [layout] 109 ms · bottom: In-game Saves · Rename (keyboard) (Thor)
+    [layout] 36 ms · bottom: starting In-game Saves (Thor)
+    [layout] 73 ms · bottom: In-game Saves (Thor)
+    [layout] 24 ms · bottom: starting In-game Saves, helper stopped (Thor)
+    [layout] 72 ms · bottom: In-game Saves, helper stopped (Thor)
+    [layout] 19 ms · phone: starting In-game Saves, helper stopped · Xbox
+    [layout] 71 ms · phone: In-game Saves, helper stopped · Xbox
+
+NoStraySymbolsTest > everySymbolIsDrawnByDelphis FAILED
+    java.lang.AssertionError at NoStraySymbolsTest.kt:39
+
+121 tests completed, 1 failed
+
+> Task :app:testDebugUnitTest FAILED
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run-1797031183874.json
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///home/runner/work/Delphis/Delphis/app/build/reports/tests/testDebugUnitTest/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 3m 27s
+26 actionable tasks: 26 executed
