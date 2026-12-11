@@ -1087,6 +1087,8 @@ class MainActivity : ComponentActivity() {
                     if (prefs.looksEnabled) bridge.applyLook(gameId, prefs.lookFor(gameId))
                     // How sharp: Dolphin's internal resolution for this game.
                     bridge.applyResolution(gameId, prefs.resolutionFor(gameId))
+                    // The Dolphin wiki's bug-fix settings for this game (off: only Delphis' own keys come out).
+                    bridge.applyRecommended(gameId, prefs.recommendedFor(gameId))
                 }
                 else bridge.applyGlobally(p1, profile)
             }
