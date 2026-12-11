@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import io.github.hiramrg.delphis.ui.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -116,13 +116,15 @@ fun channelText(primary: Boolean, enabled: Boolean = true): Color {
 @Composable
 fun breathingAccent(): Color {
     val c = LocalWii.current
+    if (io.github.hiramrg.delphis.platform.TestHooks.still) return c.accent
     val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "breath")
     val f by t.animateFloat(
         0f, 1f,
         androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(800, easing = androidx.compose.animation.core.FastOutSlowInEasing), androidx.compose.animation.core.RepeatMode.Reverse),
         label = "breathF",
     )
-    return androidx.compose.ui.graphics.lerp(c.accentBorder, Color(0xFF7FDBFF), f)
+    // Blue ↔ white on dark, blue ↔ deep navy on light: the bright end stands out even on a blue button.
+    return androidx.compose.ui.graphics.lerp(c.accentBorder, if (c.dark) Color.White else Color(0xFF0B2B45), f)
 }
 
 val LocalWii = staticCompositionLocalOf { LightWii }
@@ -144,7 +146,7 @@ fun WiiTheme(dark: Boolean, content: @Composable () -> Unit) {
         outline = c.cardBorder,
     )
     val d = androidx.compose.ui.platform.LocalDensity.current
-    CompositionLocalProvider(LocalWii provides c, androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, d.fontScale * TEXT_SCALE)) {
+    CompositionLocalProvider(LocalWii provides c, androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, TextCap.capped(d.fontScale) * TEXT_SCALE)) {
         MaterialTheme(colorScheme = scheme) {
             Surface(Modifier.fillMaxSize().wiiStripes(c), color = Color.Transparent, contentColor = c.text, content = content)
         }

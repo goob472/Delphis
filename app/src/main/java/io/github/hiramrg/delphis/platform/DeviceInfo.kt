@@ -41,8 +41,14 @@ object DeviceInfo {
     /** True when Delphis runs on one screen (phones, tablets, or Screen mode "One"). */
     fun oneScreen(context: Context): Boolean = screenRoles(context, Prefs(context).swapScreens).bottomDisplayId == null
 
+    /**
+     * Every input device whose name is safe to write into Dolphin's settings. A name with a line break, a control
+     * character or a backtick (Dolphin's quote) could add lines or controls to its files, so such a device is left out.
+     */
     private fun allDevices(): List<InputDevice> =
-        InputDevice.getDeviceIds().toList().mapNotNull { id -> InputDevice.getDevice(id) }
+        InputDevice.getDeviceIds().toList().mapNotNull { id -> InputDevice.getDevice(id) }.filter { safeName(it.name) }
+
+    fun safeName(name: String?): Boolean = !name.isNullOrEmpty() && name.none { it.isISOControl() || it == '`' }
 
     private fun isGamepad(d: InputDevice) =
         (d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
@@ -78,6 +84,22 @@ object DeviceInfo {
     }
 
     /** Real gamepads (not virtual), for multiplayer: Android device, its name and whether it's external. */
+    /** A handheld's own controls (not a keyboard or button strip that happens to report gamepad keys): face buttons and a stick. */
+    fun looksLikeHandheldPad(d: InputDevice): Boolean = runCatching {
+        d.hasKeys(android.view.KeyEvent.KEYCODE_BUTTON_A, android.view.KeyEvent.KEYCODE_BUTTON_B).all { it } && d.getMotionRange(android.view.MotionEvent.AXIS_X) != null
+    }.getOrDefault(false)
+
+    /** This device's name for people: "Retroid Pocket 5", "Galaxy Tab S12+"… */
+    fun deviceLabel(): String {
+        val model = android.os.Build.MODEL.orEmpty().trim()
+        val maker = android.os.Build.MANUFACTURER.orEmpty().trim().replaceFirstChar { it.uppercase() }
+        return when {
+            model.isEmpty() -> "Built-in controls"
+            model.startsWith(maker, ignoreCase = true) -> model
+            else -> "$maker $model"
+        }
+    }
+
     fun gamepads(): List<InputDevice> = allDevices().filter { !it.isVirtual && isGamepad(it) }
 
     fun dolphinQualifiers(names: List<String>): List<String> {
@@ -109,6 +131,9 @@ object DeviceInfo {
             gyroHorizontal = prefs.gyroHorizontal,
             gyroInvertX = prefs.gyroInvertX,
             gyroInvertY = prefs.gyroInvertY,
+            rumble = prefs.rumble,
+            // Two screens: these are the Thor's own controls, so "device" rumble also tries their motor.
+            rumbleBuiltIn = !oneScreen(prefs.context),
         )
     }
 
@@ -145,5 +170,31 @@ object DeviceInfo {
         KeyEvent.KEYCODE_MENU -> "Menu"
         in KeyEvent.KEYCODE_BUTTON_1..KeyEvent.KEYCODE_BUTTON_16 -> "Button ${keyCode - KeyEvent.KEYCODE_BUTTON_1 + 1}"
         else -> null
+    }
+
+    /** What resolution this device should manage, and why (for the Picture panel's Resolution tab). */
+    data class ResolutionAdvice(val scale: Int, val device: String, val chip: String?, val screen: String, val known: Boolean)
+
+    fun resolutionAdvice(ctx: Context): ResolutionAdvice {
+        val chipId = (if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MODEL else null)
+            ?.takeIf { it.isNotBlank() && it != android.os.Build.UNKNOWN } ?: android.os.Build.HARDWARE.orEmpty()
+        val known = io.github.hiramrg.delphis.core.Resolution.chipScale(chipId)
+        val chipScale = known ?: run {
+            // Not recognised: guess from memory (8 GB and more is usually a recent, fast chip).
+            val mem = android.app.ActivityManager.MemoryInfo().also { ctx.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(it) }
+            if (mem.totalMem >= 7L * 1024 * 1024 * 1024) 2 else 1
+        }
+        val mode = runCatching { ctx.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).mode }.getOrNull()
+        val dm = ctx.resources.displayMetrics
+        val w = mode?.physicalWidth ?: dm.widthPixels
+        val h = mode?.physicalHeight ?: dm.heightPixels
+        val short = minOf(w, h)
+        val long = maxOf(w, h)
+        val name = runCatching { android.provider.Settings.Global.getString(ctx.contentResolver, "device_name") }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: deviceLabel()
+        return ResolutionAdvice(
+            io.github.hiramrg.delphis.core.Resolution.recommend(chipScale, short), name,
+            io.github.hiramrg.delphis.core.Resolution.chipFamily(chipId), "$long × $short", known != null,
+        )
     }
 }

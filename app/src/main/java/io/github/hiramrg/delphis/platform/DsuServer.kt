@@ -33,6 +33,7 @@ object DsuServer {
     private var x = 0f
     private var y = 0f
     private var faceButtons = 0
+    private var saveButtons = 0
 
     @Volatile var requests = 0; private set
     @Volatile var packetsSent = 0; private set
@@ -57,14 +58,17 @@ object DsuServer {
         while (true) {
             val p = DatagramPacket(buf, buf.size)
             try { s.receive(p) } catch (e: Exception) { lastError = e.message; break }
-            val req = Dsu.parse(buf, p.length) ?: continue
-            val from = p.socketAddress
-            requests++
-            when (req) {
-                is Dsu.Request.Version -> send(s, from, Dsu.versionResponse(serverId))
-                is Dsu.Request.ListPorts -> req.padIds.forEach { send(s, from, Dsu.portInfo(serverId, it)) }
-                is Dsu.Request.PadData -> if (req.padId == null || req.padId == 0) sender.post { onRegister(from) }
-            }
+            // A bad message from another app on the device must never take Delphis (and its helper) down.
+            runCatching {
+                val req = Dsu.parse(buf, p.length) ?: return@runCatching
+                val from = p.socketAddress
+                requests++
+                when (req) {
+                    is Dsu.Request.Version -> send(s, from, Dsu.versionResponse(serverId))
+                    is Dsu.Request.ListPorts -> req.padIds.forEach { send(s, from, Dsu.portInfo(serverId, it)) }
+                    is Dsu.Request.PadData -> if (req.padId == null || req.padId == 0) sender.post { onRegister(from) }
+                }
+            }.onFailure { lastError = it.message }
         }
         synchronized(this) { socket = null }
     }
@@ -72,6 +76,8 @@ object DsuServer {
     /** Dolphin asked for pad data (it does every second while it reads controllers). */
     private fun onRegister(from: SocketAddress) {
         val now = SystemClock.uptimeMillis()
+        // While Dolphin (the current listener) keeps asking, another app can't take the trackpad stream over.
+        if (client != null && client != from && now - lastRequestAt < 3000) return
         val fresh = client != from || now - lastRequestAt > 1500
         client = from; lastRequestAt = now
         // After a pause (a new game, Dolphin restarted…) Dolphin's touch total may be anything: set it exactly.
@@ -82,7 +88,7 @@ object DsuServer {
         val s = socket ?: return
         val to = client ?: return
         if (SystemClock.uptimeMillis() - lastRequestAt > 5000) return // Dolphin isn't listening
-        for ((id, tx, ty) in list) send(s, to, Dsu.padData(serverId, ++counter, id, tx, ty, faceButtons))
+        for ((id, tx, ty) in list) send(s, to, Dsu.padData(serverId, ++counter, id, tx, ty, faceButtons, saveButtons))
     }
 
     private fun send(s: DatagramSocket, to: SocketAddress, bytes: ByteArray) {
@@ -127,6 +133,18 @@ object DsuServer {
     /** Lets go of every touch button (leaving the trackpad). */
     fun releaseTouchButtons() {
         sender.post { if (faceButtons != 0) { faceButtons = 0; sendTouches(listOf(encoder.current())) } }
+    }
+
+    /** Dolphin is reading Delphis' pad right now (it asks every second while a game runs). */
+    val listening: Boolean get() = running && lastRequestAt != 0L && SystemClock.uptimeMillis() - lastRequestAt < 5000
+
+    /** Holds [Dsu.SAVE_BUTTON] or [Dsu.LOAD_BUTTON] for [holdMs], then lets go. False when Dolphin isn't listening. */
+    fun press(button: Int, holdMs: Long = 300): Boolean {
+        ensureStarted()
+        if (!listening) return false
+        sender.post { saveButtons = saveButtons or button; sendTouches(listOf(encoder.current())) }
+        sender.postDelayed({ saveButtons = saveButtons and button.inv(); sendTouches(listOf(encoder.current())) }, holdMs)
+        return true
     }
 
     fun status(): String =

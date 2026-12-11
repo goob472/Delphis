@@ -51,17 +51,49 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putBoolean("invert_motion", v).apply()
 
     /**
-     * Bottom-screen brightness while playing, 0 (dimmest) .. 100 (full).
-     * Older versions stored a 1..4 level instead; that carries over the first time.
+     * In-game bottom screen: true = the same brightness as the top screen (and it follows the top's changes),
+     * false = the player's own level ([bottomPercent]). Players who had picked a level before keep it.
      */
-    /**
-     * The in-game bottom screen's normal brightness (0..100), set with its ☀ pill; used whenever the
-     * screen isn't dimmed. Null = follow the system brightness (until the player picks a level).
-     */
-    var bottomBrightness: Int?
-        get() = if (sp.contains("bottom_brightness")) sp.getInt("bottom_brightness", 50).coerceIn(0, 100) else null
-        set(v) { if (v == null) sp.edit().remove("bottom_brightness").apply() else sp.edit().putInt("bottom_brightness", v.coerceIn(0, 100)).apply() }
+    var bottomMatchTop: Boolean
+        get() = sp.getBoolean("bottom_match", !sp.contains("bottom_brightness"))
+        set(v) = sp.edit().putBoolean("bottom_match", v).apply()
 
+    /** The player's own bottom-screen level, 0..100 on Android's slider curve (core.Brightness). */
+    var bottomPercent: Int
+        get() = when {
+            sp.contains("bottom_level") -> sp.getInt("bottom_level", 50).coerceIn(0, 100)
+            sp.contains("bottom_brightness") -> io.github.hiramrg.delphis.core.Brightness.percentFromOldLinear(sp.getInt("bottom_brightness", 50))
+            else -> 50
+        }
+        set(v) = sp.edit().putInt("bottom_level", v.coerceIn(0, 100)).apply()
+
+    /** How much "Dim" lowers the bottom screen, compared with its normal level. Carries over the old fixed level. */
+    var dimStrength: io.github.hiramrg.delphis.core.Brightness.Strength
+        get() = io.github.hiramrg.delphis.core.Brightness.strengthOf(sp.getString("dim_strength", null))
+            ?: if (sp.contains("brightness_percent") || sp.contains("brightness_level")) io.github.hiramrg.delphis.core.Brightness.strengthFromOldLevel(brightnessPercent)
+            else io.github.hiramrg.delphis.core.Brightness.Strength.MEDIUM
+        set(v) = sp.edit().putString("dim_strength", v.id).apply()
+
+    /** A dimmed bottom screen lights up for a few seconds when an achievement unlocks. */
+    var dimWakeForAchievements: Boolean
+        get() = sp.getBoolean("dim_wake_ach", true)
+        set(v) = sp.edit().putBoolean("dim_wake_ach", v).apply()
+
+    /** Turning Auto-dim off in game offers "Always for this game". */
+    var autoDimRemember: Boolean
+        get() = sp.getBoolean("autodim_remember", true)
+        set(v) = sp.edit().putBoolean("autodim_remember", v).apply()
+
+    /** Games whose Auto-dim was turned off with "Always for this game". */
+    fun autoDimOffFor(gameId: String?): Boolean = gameId != null && autoDimRemember && gameId in (sp.getStringSet("autodim_off_games", null) ?: emptySet())
+    fun setAutoDimOffFor(gameId: String?, off: Boolean) {
+        if (gameId == null) return
+        val s = (sp.getStringSet("autodim_off_games", null) ?: emptySet()).toMutableSet()
+        if (off) s += gameId else s -= gameId
+        sp.edit().putStringSet("autodim_off_games", s).apply()
+    }
+
+    /** The old fixed dimmed level (0..100 of full); only read to carry it over into [dimStrength]. */
     var brightnessPercent: Int
         get() = if (sp.contains("brightness_percent")) sp.getInt("brightness_percent", 12).coerceIn(0, 100)
         else when (sp.getInt("brightness_level", 2)) { 1 -> 2; 2 -> 12; 3 -> 40; else -> 100 }
@@ -126,6 +158,19 @@ class Prefs(context: Context) {
         if (ms <= 0) return
         val m = playTime()
         writeMap("play_time", m + (gameKey to (m[gameKey] ?: 0L) + ms))
+        writeMap("play_days", io.github.hiramrg.delphis.core.PlayStats.add(playDays(), java.time.LocalDate.now(), ms))
+    }
+
+    /** Replaces the per-day record (restoring it; the layout check's made-up week). */
+    fun putPlayDays(m: Map<String, Long>) = writeMap("play_days", m)
+
+    /** Time played per day, all games together ("yyyy-MM-dd" → ms; counted from build 355 on). */
+    fun playDays(): Map<String, Long> = readMap("play_days")
+
+    /** Settings → Play stats → Reset: forgets a game's total time and its number of sessions. */
+    fun resetPlayTime(gameKey: String) {
+        writeMap("play_time", playTime() - gameKey)
+        writeMap("sessions", sessions() - gameKey)
     }
 
     /** "Don't ask again" on the prompt to turn on the close-games helper. */
@@ -253,6 +298,9 @@ class Prefs(context: Context) {
     /** One-time check per controller (by descriptor): true = reports buttons by letter, false = by position, null = not checked. */
     fun padByLabel(key: String): Boolean? = if (sp.contains("pad_by_label_$key")) sp.getBoolean("pad_by_label_$key", false) else null
     fun setPadByLabel(key: String, byLabel: Boolean) = sp.edit().putBoolean("pad_by_label_$key", byLabel).apply()
+    /** A controller of an unknown brand: its letters are on a Nintendo layout (A right), from the "press A" check; null = not asked. */
+    fun padNintendoLayout(key: String): Boolean? = if (sp.contains("pad_nin_layout_$key")) sp.getBoolean("pad_nin_layout_$key", false) else null
+    fun setPadNintendoLayout(key: String, nintendo: Boolean) = sp.edit().putBoolean("pad_nin_layout_$key", nintendo).apply()
 
     /** Multiplayer: who plays a game, in which order (see core/Players). */
     fun playerSetup(gameKey: String) = io.github.hiramrg.delphis.core.PlayerSetup.decode(sp.getString("players_$gameKey", null))
@@ -266,12 +314,27 @@ class Prefs(context: Context) {
     var raUser: String?
         get() = sp.getString("ra_user", null)
         set(v) = sp.edit().putString("ra_user", v).apply()
+    /** The RetroAchievements web API key, kept encrypted (see [SecretBox]); an older plain copy is encrypted on first read. */
     var raKey: String?
-        get() = sp.getString("ra_key", null)
-        set(v) = sp.edit().putString("ra_key", v).apply()
+        get() {
+            val stored = sp.getString("ra_key", null) ?: return null
+            if (SecretBox.isSealed(stored)) return SecretBox.open(stored)
+            SecretBox.seal(stored)?.let { sp.edit().putString("ra_key", it).apply() }
+            return stored
+        }
+        set(v) {
+            // Never kept in plain text: if Android's keystore can't encrypt it, it isn't saved (you'd sign in again).
+            val sealed = v?.let { SecretBox.seal(it) }
+            if (v != null && sealed == null) CrashLog.event("RetroAchievements key not saved: the keystore couldn't encrypt it")
+            sp.edit().putString("ra_key", sealed).apply()
+        }
     var raPopups: Boolean
         get() = sp.getBoolean("ra_popups", true)
         set(v) = sp.edit().putBoolean("ra_popups", v).apply()
+    /** How long the unlock badge stays on screen, in seconds (Settings → Achievements). */
+    var raBadgeSeconds: Int
+        get() = sp.getInt("ra_badge_seconds", RA_BADGE_DEFAULT).coerceIn(RA_BADGE_MIN, RA_BADGE_MAX)
+        set(v) = sp.edit().putInt("ra_badge_seconds", v.coerceIn(RA_BADGE_MIN, RA_BADGE_MAX)).apply()
     /** Turn off Dolphin's own on-screen messages (its achievement pop-up) so only Delphis' badge shows. */
     var raHideDolphin: Boolean
         get() = sp.getBoolean("ra_hide_dolphin", true)
@@ -324,6 +387,16 @@ class Prefs(context: Context) {
     var defaultLook: io.github.hiramrg.delphis.core.Looks.Look
         get() = io.github.hiramrg.delphis.core.Looks.byName(sp.getString("look_default", null)) ?: io.github.hiramrg.delphis.core.Looks.Look.ORIGINAL
         set(v) = sp.edit().putString("look_default", v.name).apply()
+    /** Rumble: the controller (default on phones and tablets), the device itself (default on the Thor), or off. */
+    var rumble: io.github.hiramrg.delphis.core.Rumble.Mode
+        get() = io.github.hiramrg.delphis.core.Rumble.byName(sp.getString("rumble", null))
+            ?: if (DeviceInfo.oneScreen(context)) io.github.hiramrg.delphis.core.Rumble.Mode.PAD else io.github.hiramrg.delphis.core.Rumble.Mode.DEVICE
+        set(v) = sp.edit().putString("rumble", v.name).apply()
+
+    /** The game's resolution (Dolphin's own setting until one is picked). */
+    fun resolutionFor(gameId: String): io.github.hiramrg.delphis.core.Resolution.Level =
+        io.github.hiramrg.delphis.core.Resolution.byName(sp.getString("res_$gameId", null)) ?: io.github.hiramrg.delphis.core.Resolution.Level.DOLPHIN
+    fun setResolutionFor(gameId: String, level: io.github.hiramrg.delphis.core.Resolution.Level) = sp.edit().putString("res_$gameId", level.name).apply()
     fun lookFor(gameKey: String): io.github.hiramrg.delphis.core.Looks.Look =
         io.github.hiramrg.delphis.core.Looks.byName(sp.getString("look_$gameKey", null)) ?: defaultLook
     fun setLookFor(gameKey: String, look: io.github.hiramrg.delphis.core.Looks.Look) = sp.edit().putString("look_$gameKey", look.name).apply()
@@ -339,12 +412,29 @@ class Prefs(context: Context) {
         get() = if (sp.getInt("library_cache_version", 0) == LIBRARY_CACHE_VERSION) sp.getString("library_cache", null) else null
         set(v) = sp.edit().putString("library_cache", v).putInt("library_cache_version", LIBRARY_CACHE_VERSION).apply()
 
+    /**
+     * Settings → Updates → Update channel: "stable" (everyone) or "beta" (new builds first, to test).
+     * Defaults to the channel this build came from, so a beta APK keeps getting beta updates.
+     */
+    var updateChannel: String
+        get() = sp.getString("update_channel", null) ?: Updater.builtChannel(context)
+        set(v) = sp.edit().putString("update_channel", if (v == "beta") "beta" else "stable").apply()
+
+    /** The first line of the last crash Delphis offered to report (so it's offered once). */
+    var crashSeen: String?
+        get() = sp.getString("crash_seen", null)
+        set(v) = sp.edit().putString("crash_seen", v).apply()
+
     // ---------------------------------------------------------------- one screen (phones, tablets)
 
     /** Screens: 0 = automatic (whatever the device has), 1 = one screen, 2 = two screens. */
     var screenMode: Int
         get() = sp.getInt("screen_mode", 0).coerceIn(0, 2)
         set(v) = sp.edit().putInt("screen_mode", v).apply()
+    /** One screen: Interface size. 0 = Automatic (a big screen is filled the way the Thor's is), 1 = Normal (no scaling). */
+    var uiSize: Int
+        get() = sp.getInt("ui_size", 0).coerceIn(0, 1)
+        set(v) = sp.edit().putInt("ui_size", v.coerceIn(0, 1)).apply()
     /** One screen: Dolphin's on-screen buttons while no controller is connected. */
     var touchWhenNoController: Boolean
         get() = sp.getBoolean("touch_no_pad", true)
@@ -355,10 +445,25 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putBoolean("warn_no_pad", v).apply()
     /** One screen: what opens Delphis' menu in a game: 0 = the Home button (⌂ / Xbox / PS), 1 = ⊖ + Start, 2 = both. */
     var menuShortcut: Int
-        get() = sp.getInt("menu_shortcut", 0).coerceIn(0, 2)
+        get() = sp.getInt("menu_shortcut", 2).coerceIn(0, 2)
         set(v) = sp.edit().putInt("menu_shortcut", v).apply()
-    /** The shortcut as the pill and Settings name it. */
-    val menuShortcutLabel: String get() = when (menuShortcut) { 0 -> "⌂ Home button"; 1 -> "⊖ + Start"; else -> "⌂ or ⊖ + Start" }
+    /** The shortcut as the pill and Settings name it, in the connected controller's own words. */
+    val menuShortcutLabel: String get() {
+        val names = ShortcutNames.forConnected()
+        return when (menuShortcut) { 0 -> "the ${names.home}"; 1 -> "${names.combo} together"; else -> "the ${names.home}, or ${names.combo} together" }
+    }
+    /** "Press the Home button, or − and + at the same time" (the pill's second line). */
+    val menuShortcutSentence: String get() {
+        val names = ShortcutNames.forConnected()
+        return "Press " + when (menuShortcut) { 0 -> "the ${names.home}"; 1 -> "${names.combo} at the same time"; else -> "the ${names.home}, or ${names.combo} at the same time" }
+    }
+    /**
+     * Android 14+: Delphis can't end Dolphin's process, and Dolphin keeps the touch-controls setting it read when
+     * it started. The setting Dolphin was last restarted with (null = unknown), so Delphis knows when to restart it.
+     */
+    var overlayInDolphin: Boolean?
+        get() = if (sp.contains("overlay_in_dolphin")) sp.getBoolean("overlay_in_dolphin", false) else null
+        set(v) = sp.edit().apply { if (v == null) remove("overlay_in_dolphin") else putBoolean("overlay_in_dolphin", v) }.apply()
     /** One screen: the Delphis pill at the top of the game. */
     var pillShown: Boolean
         get() = sp.getBoolean("pill_shown", true)
@@ -367,9 +472,93 @@ class Prefs(context: Context) {
     var pillOpacity: Int
         get() = sp.getInt("pill_opacity", 60).coerceIn(20, 100)
         set(v) = sp.edit().putInt("pill_opacity", v.coerceIn(20, 100)).apply()
-    /** When the full pill (shortcut + controller) shows: 0 = every game start, 1 = new games only, 2 = never. */
+    // ---------------------------------------------------------------- automatic saves (Settings → Saves)
+    /** Save when the screen turns off during a game (closing the Thor, power button). */
+    var saveOnSleep: Boolean
+        get() = sp.getBoolean("save_on_sleep", true)
+        set(v) = sp.edit().putBoolean("save_on_sleep", v).apply()
+    /**
+     * Whether this Dolphin saves with Delphis' hidden save button (Dolphin's hotkeys), by Dolphin version code:
+     * true = it did, false = it didn't twice while the game was in front, null = not tried yet with this version.
+     */
+    fun silentSaves(dolphinVersion: Long): Boolean? {
+        val v = sp.getString("silent_saves", null)?.split(':') ?: return null
+        if (v.size < 2 || v[0] != dolphinVersion.toString()) return null
+        return when (v[1]) { "yes" -> true; "no" -> false; else -> null }
+    }
+    /** A try of the hidden save button with the game in front: [worked], or a miss (two misses = doesn't work). */
+    fun silentSaveTried(dolphinVersion: Long, worked: Boolean) {
+        val v = sp.getString("silent_saves", null)?.split(':')
+        val misses = if (v != null && v.size >= 3 && v[0] == dolphinVersion.toString()) v[2].toIntOrNull() ?: 0 else 0
+        val value = if (worked) "$dolphinVersion:yes:0" else if (misses + 1 >= 2) "$dolphinVersion:no:${misses + 1}" else "$dolphinVersion:unknown:${misses + 1}"
+        sp.edit().putString("silent_saves", value).apply()
+    }
+    /** Dolphin settings it only reads when it starts (the save buttons) changed: restart it before the next game. */
+    var dolphinRestartNeeded: Boolean
+        get() = sp.getBoolean("dolphin_restart_needed", false)
+        set(v) = sp.edit().putBoolean("dolphin_restart_needed", v).apply()
+    /**
+     * When Delphis put a save into the Quick Save slot: the slot file's time right after ([first]) and the save's own
+     * time ([second]), so the save keeps its real time instead of the moment it was loaded.
+     */
+    fun slotOrigin(gameId: String): Pair<Long, Long>? = sp.getString("slot_origin_$gameId", null)?.split(':')?.let { p ->
+        val a = p.getOrNull(0)?.toLongOrNull(); val b = p.getOrNull(1)?.toLongOrNull()
+        if (a != null && b != null) a to b else null
+    }
+    /** The time of the save made of where you were just before loading a save in game ("Before loading"). */
+    fun beforeLoading(gameId: String): Long? = sp.getLong("before_loading_$gameId", 0L).takeIf { it > 0 }
+    fun setBeforeLoading(gameId: String, savedAt: Long?) = sp.edit().putLong("before_loading_$gameId", savedAt ?: 0L).apply()
+    fun setSlotOrigin(gameId: String, slotTime: Long?, savedAt: Long?) {
+        if (slotTime == null || savedAt == null) sp.edit().remove("slot_origin_$gameId").apply()
+        else sp.edit().putString("slot_origin_$gameId", "$slotTime:$savedAt").apply()
+    }
+    /** Save once per charge when the battery reaches this % (0 = off). */
+    var lowBatteryLevel: Int
+        get() = sp.getInt("low_battery_level", 10)
+        set(v) = sp.edit().putInt("low_battery_level", v).apply()
+    /** How the saves when the screen turned off went (newest first, up to 8): the Diagnostics report shows them. */
+    var sleepSaveLog: List<String>
+        get() = sp.getString("sleep_save_log", null)?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+        set(v) = sp.edit().putString("sleep_save_log", v.take(8).joinToString("\n")).apply()
+
+    // ---------------------------------------------------------------- screenshots
+    /** Select + Y takes a screenshot while playing. */
+    var screenshotButton: Boolean
+        get() = sp.getBoolean("screenshot_button", true)
+        set(v) = sp.edit().putBoolean("screenshot_button", v).apply()
+    /** Screenshots without the black bars at the sides (true) or the whole screen. */
+    var screenshotGameOnly: Boolean
+        get() = sp.getBoolean("screenshot_game_only", true)
+        set(v) = sp.edit().putBoolean("screenshot_game_only", v).apply()
+
+    // ---------------------------------------------------------------- backups
+    var lastBackupAt: Long
+        get() = sp.getLong("last_backup_at", 0L)
+        set(v) = sp.edit().putLong("last_backup_at", v).apply()
+    var backupReminder: Boolean
+        get() = sp.getBoolean("backup_reminder", false)
+        set(v) = sp.edit().putBoolean("backup_reminder", v).apply()
+
+    /** Names you gave kept saves of [gameId] (newest first, up to 8): offered first when naming the next one. */
+    fun keptNames(gameId: String): List<String> =
+        sp.getString("kept_names_" + gameId.filter { it.isLetterOrDigit() }, null)?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+    fun rememberKeptName(gameId: String, name: String) {
+        val list = (listOf(name) + keptNames(gameId).filterNot { it.equals(name, ignoreCase = true) }).take(8)
+        sp.edit().putString("kept_names_" + gameId.filter { it.isLetterOrDigit() }, list.joinToString("\n")).apply()
+    }
+
+    /** Quick save / load buttons while playing: Select + L1 saves, Select + R1 loads (Settings → Controls). */
+    var quickSaveButtons: Boolean
+        get() = sp.getBoolean("quick_save_buttons", true)
+        set(v) = sp.edit().putBoolean("quick_save_buttons", v).apply()
+    /** Loading needs Select + R1 held for 1 s (true, the default) or just pressed. */
+    var quickLoadHold: Boolean
+        get() = sp.getBoolean("quick_load_hold", true)
+        set(v) = sp.edit().putBoolean("quick_load_hold", v).apply()
+    val quickLoadHoldMs: Long get() = if (quickLoadHold) 1000L else 0L
+    /** When the pill shows how to open the menu (5 s): 0 = every game start (default), 1 = once per game, 2 = never. */
     var pillFull: Int
-        get() = sp.getInt("pill_full", 1).coerceIn(0, 2)
+        get() = sp.getInt("pill_full", 0).coerceIn(0, 2)
         set(v) = sp.edit().putInt("pill_full", v).apply()
     /** True the first time for [gameKey] (and marks it seen). */
     fun firstPillFor(gameKey: String): Boolean {
@@ -385,5 +574,10 @@ class Prefs(context: Context) {
 
         /** Bump when game detection changes so old (unfiltered) scans are discarded. */
         const val LIBRARY_CACHE_VERSION = 2
+
+        /** Achievement badge time, seconds: default and the slider's range. */
+        const val RA_BADGE_DEFAULT = 7
+        const val RA_BADGE_MIN = 3
+        const val RA_BADGE_MAX = 15
     }
 }

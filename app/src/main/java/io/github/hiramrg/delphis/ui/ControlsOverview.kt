@@ -5,7 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import io.github.hiramrg.delphis.ui.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -210,5 +210,5 @@ private fun SmallItem(a: ControlAction, h: Float, cellW: Float, sp: (Float) -> T
 }
 
 private fun badgeName(c: ThorControl) = when (c) {
-    LEFT_STICK -> "L stick"; RIGHT_STICK -> "R stick"; MOTION -> "tilt"; GYRO -> "gyro"; else -> c.shortLabel
+    LEFT_STICK -> "L stick"; RIGHT_STICK -> "R stick"; MOTION -> "tilt"; GYRO -> "gyro"; else -> c.padLabel
 }

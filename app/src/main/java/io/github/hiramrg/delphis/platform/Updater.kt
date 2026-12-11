@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -23,12 +24,21 @@ import java.net.URL
  */
 class Updater(private val context: Context) {
     companion object {
-        const val RELEASE_API = "https://api.github.com/repos/goob472/Delphis/releases/tags/wiki-settings-latest"
-        const val RELEASE_PAGE = "https://github.com/goob472/Delphis/releases/tag/wiki-settings-latest"
         const val APK_NAME = "DelphisWiki.apk"
         const val ACTION_INSTALL_STATUS = "io.github.hiramrg.delphis.wiki.INSTALL_STATUS"
-        /** The newest APK, for a download in the browser. */
-        const val APK_URL = "https://github.com/goob472/Delphis/releases/download/wiki-settings-latest/DelphisWiki.apk"
+
+        /** The release tag of a channel: "latest" for Stable, "beta" for Beta (a GitHub pre-release). */
+        fun tag(channel: String) = "wiki-settings-latest"
+        fun releaseApi(channel: String) = "https://api.github.com/repos/goob472/Delphis/releases/tags/${tag(channel)}"
+        fun releasePage(channel: String) = "https://github.com/goob472/Delphis/releases/tag/${tag(channel)}"
+        /** The channel's newest APK, for a download in the browser. */
+        fun apkUrl(channel: String) = "https://github.com/goob472/Delphis/releases/download/${tag(channel)}/$APK_NAME"
+        val RELEASE_PAGE get() = releasePage("stable")
+        val APK_URL get() = apkUrl("stable")
+
+        /** "stable" or "beta": the channel this APK was built for (CI's -Pchannel). */
+        fun builtChannel(context: Context): String =
+            runCatching { context.getString(io.github.hiramrg.delphis.R.string.build_channel) }.getOrDefault("stable")
 
         /**
          * Some Android versions (e.g. Android 17 on a Galaxy Tab) refuse to let an app installed from a downloaded
@@ -53,7 +63,8 @@ class Updater(private val context: Context) {
         }
 
         fun openDownload(context: Context) {
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(APK_URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            val url = apkUrl(Prefs(context).updateChannel)
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         }
     }
 
@@ -71,13 +82,31 @@ class Updater(private val context: Context) {
     fun installedVersionName(): String =
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
 
-    suspend fun check(): Check = withContext(Dispatchers.IO) {
-        try {
-            val conn = (URL(RELEASE_API).openConnection() as HttpURLConnection).apply {
+    /** The newest build on [channel] (null when it can't be read, e.g. offline or no beta yet). */
+    suspend fun peek(channel: String): Int? = withContext(Dispatchers.IO) {
+        runCatching {
+            TestHooks.net()
+            val conn = (URL(releaseApi(channel)).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000; readTimeout = 8000
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "Delphis-updater")
             }
+            if (conn.responseCode != 200) return@runCatching null
+            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            Regex("""versionCode:\s*(\d+)""").find(json.optString("body"))?.groupValues?.get(1)?.toInt()
+        }.getOrNull()
+    }
+
+    /** Checks the chosen update channel (Settings → Updates). */
+    suspend fun check(channel: String = Prefs(context).updateChannel): Check = withContext(Dispatchers.IO) {
+        try {
+            TestHooks.net()
+            val conn = (URL(releaseApi(channel)).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000; readTimeout = 8000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "Delphis-updater")
+            }
+            if (conn.responseCode == 404 && channel == "beta") return@withContext Check.Failed("There's no beta build right now")
             if (conn.responseCode != 200) return@withContext Check.Failed("GitHub answered ${conn.responseCode}")
             val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             val code = Regex("""versionCode:\s*(\d+)""").find(json.optString("body"))?.groupValues?.get(1)?.toInt()
@@ -102,6 +131,12 @@ class Updater(private val context: Context) {
         // GitHub redirects release downloads to its CDN; follow a few hops manually (https -> https).
         var hops = 0
         while (true) {
+            TestHooks.net()
+            // Only GitHub over https, for the first address and every redirect.
+            if (!io.github.hiramrg.delphis.core.UpdateSource.allowed(url)) {
+                CrashLog.event("update refused: download moved to ${url.host}")
+                error("The download didn't come from GitHub, so it wasn't used. Nothing was installed.")
+            }
             conn = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 10000; readTimeout = 20000
@@ -126,7 +161,43 @@ class Updater(private val context: Context) {
                 }
             }
         }
+        verify(file)?.let { why ->
+            file.delete()
+            CrashLog.event("update refused: $why")
+            error("The download didn't pass Delphis' check ($why). Nothing was installed.")
+        }
         file
+    }
+
+    /**
+     * Checks a downloaded APK before it goes to Android: it must be Delphis, signed with Delphis' own key, and not
+     * older than this build. Returns why it failed, or null when it's fine. (Android refuses a different key anyway;
+     * this stops a bad file early, with a clear message, on every install path.)
+     */
+    @Suppress("DEPRECATION")
+    fun verify(apk: File): String? {
+        val pm = context.packageManager
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val archive = pm.getPackageArchiveInfo(apk.path, flags) ?: return "not an Android app"
+        if (archive.packageName != context.packageName) return "it's a different app"
+        val mine = runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull() ?: return null
+        if (archive.longVersionCode < mine.longVersionCode) return "it's an older build"
+        fun certs(info: android.content.pm.PackageInfo): Set<String> {
+            val si = info.signingInfo ?: return emptySet()
+            val all = mutableListOf<android.content.pm.Signature>()
+            si.apkContentsSigners?.let { all += it }
+            if (!si.hasMultipleSigners()) si.signingCertificateHistory?.let { all += it }
+            return all.map { it.toCharsString() }.toSet()
+        }
+        val theirs = certs(archive)
+        // Some older Androids can't read an unopened APK's signer: leave that check to Android's installer.
+        if (theirs.isEmpty()) { CrashLog.event("update check: couldn't read the download's signature; Android will check it"); return null }
+        // The key this copy is signed with now must be in the download's keys (as its own key, or as an earlier key
+        // it was moved on from). A file signed only with a retired key fails, even though this copy once used it.
+        val myCurrent = mine.signingInfo?.apkContentsSigners.orEmpty().map { it.toCharsString() }.toSet()
+        if (myCurrent.isNotEmpty() && theirs.intersect(myCurrent).isEmpty()) return "it isn't signed with Delphis' current key"
+        if (theirs.intersect(certs(mine)).isEmpty()) return "it isn't signed with Delphis' key"
+        return null
     }
 
     /** Android requires the user to allow "Install unknown apps" for Delphis once. */

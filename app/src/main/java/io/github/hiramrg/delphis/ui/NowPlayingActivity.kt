@@ -22,6 +22,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -34,11 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,7 +51,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import io.github.hiramrg.delphis.core.Brightness
 import io.github.hiramrg.delphis.core.GameDatabase
+import io.github.hiramrg.delphis.core.KeptSaves
 import io.github.hiramrg.delphis.core.Preset
 import io.github.hiramrg.delphis.core.PresetLibrary
 import io.github.hiramrg.delphis.platform.CoverActivity
@@ -61,6 +67,8 @@ import io.github.hiramrg.delphis.platform.GameWatch
 import io.github.hiramrg.delphis.platform.PresetStore
 import io.github.hiramrg.delphis.platform.Prefs
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -70,7 +78,8 @@ import io.github.hiramrg.delphis.core.BottomScreen
 /**
  * The bottom screen while a game runs:
  *  - top-left back arrow closes the game and Dolphin and returns to Delphis,
- *  - top-right brightness pill opens a panel: normal brightness, Auto-dim for this session and
+ *  - top-right brightness pill opens a panel: Match the top screen / own level, Auto-dim (this time or always
+ *    for this game) and
  *    "Turn screen off" (black at minimum brightness until the next touch),
  *  - the controls in the middle: main actions as big tiles, everything else in a small grid,
  *  - "Change preset" and "Edit preset" at the bottom (both restart the game to apply).
@@ -81,6 +90,8 @@ import io.github.hiramrg.delphis.core.BottomScreen
 private val EDGE_MIN = 28.dp
 
 open class NowPlayingActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(TextCap.wrap(newBase))
+
     companion object {
         /** Set when the game came back from the background and this screen is shown again. */
         const val EXTRA_RESUMED = "delphis.resumed"
@@ -95,17 +106,63 @@ open class NowPlayingActivity : ComponentActivity() {
      */
     protected open val panelMode: Boolean = false
 
-    /** One screen: hide the menu and give the game back the screen and the controller. */
+    /**
+     * One screen: hide the menu and give the game back the screen and the controller, by bringing Dolphin's
+     * game to the front. (Never moveTaskToBack: that puts this task behind the Home screen, and Android closes
+     * tasks that are kept out of Recent apps once they're behind Home, which ended the session, the pill and
+     * the Home-button shortcut a second after every game started. On the Thor this view is on the second
+     * display, which Android never trims.)
+     */
     protected fun resumeGame() {
-        moveTaskToBack(true)
+        val s = session ?: GameWatch.session
+        if (s != null) bridge.bringToFront(s.uri, DeviceInfo.screenRoles(this, prefs.swapScreens).topDisplayId)
     }
+
+    /** The camera button: a screenshot of the game (one screen: the menu steps aside first). */
+    protected fun takeScreenshot() {
+        lifecycleScope.launch {
+            if (panelMode) { resumeGame(); delay(700) }
+            if (!DolphinExitService.screenshot()) Notices.problem(this@NowPlayingActivity, "Screenshot not taken", "Delphis' helper is off (Settings → Accessibility).")
+        }
+    }
+
+    /** Set when the player quits from this menu (so closing it ends the session; Android closing it doesn't). */
+    private var quitting = false
+    /** One screen: opened without a game; closed right away and touches nothing on the way out. */
+    private var emptyMenu = false
 
     /** Bumped each time the one-screen menu opens, to put the cursor on ▶ Resume. */
     private var openSignal by mutableIntStateOf(0)
 
+    /** One screen: the Interface size factor (Settings → Display) for the panel. */
+    private var uiScale = 1f
+
+    /** One screen: L1 / R1 switch the menu's tabs (sequence, direction). */
+    private var tabStep by mutableStateOf(0 to 0)
+
     override fun onResume() {
         super.onResume()
-        if (panelMode) openSignal++
+        if (panelMode) { openSignal++; GameWatch.menuOpen = true; PadGlyphs.update(true) }
+    }
+
+    override fun onPause() {
+        if (panelMode) GameWatch.menuOpen = false
+        super.onPause()
+        recordPlayTime() // banked as we go, in case the process is killed without finishing
+    }
+
+    /**
+     * One screen, "Quit game" from Delphis' Home while the game sits in the background: bring Dolphin back
+     * to the front (its own menu does the autosave and exit), then close it like "Quit game" here.
+     */
+    private fun quitFromHome() {
+        val s = session ?: return
+        GameLauncher.run(this) {
+            bridge.bringToFront(s.uri, DeviceInfo.screenRoles(this@NowPlayingActivity, prefs.swapScreens).topDisplayId)
+            delay(1500)
+            GameWatch.setSuspended(false)
+        }
+        backToMainMenu()
     }
 
     private lateinit var prefs: Prefs
@@ -159,6 +216,7 @@ open class NowPlayingActivity : ComponentActivity() {
         io.github.hiramrg.delphis.platform.Achievements.init(this)
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        if (PadGlyphs.prefs == null) PadGlyphs.prefs = prefs
         bridge = DolphinBridge(this, prefs)
         store = PresetStore(this)
         registerReceiver(screenReceiver, android.content.IntentFilter().apply {
@@ -168,8 +226,9 @@ open class NowPlayingActivity : ComponentActivity() {
             // A panel on the right of the game; a tap on the dimmed game beside it resumes.
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
             val dm = resources.displayMetrics
-            val width = minOf((470 * dm.density).toInt(), (dm.widthPixels * 0.66f).toInt())
-            window.setLayout(width, WindowManager.LayoutParams.MATCH_PARENT)
+            // Interface size: on a big screen the panel is drawn bigger, like the rest of Delphis.
+            uiScale = UiScale.forScreen(this, prefs)
+            window.setLayout(panelWidth(false), WindowManager.LayoutParams.MATCH_PARENT)
             window.setGravity(Gravity.END)
         } else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -181,15 +240,31 @@ open class NowPlayingActivity : ComponentActivity() {
             padsAtStart += DeviceInfo.gamepads().map { it.name }
             getSystemService(android.hardware.input.InputManager::class.java).registerInputDeviceListener(padListener, android.os.Handler(android.os.Looper.getMainLooper()))
         }
-        // One screen, a game starting: step behind right away, so Dolphin (launched next) is in front with the controller.
-        if (panelMode && !intent.getBooleanExtra(InGameMenuActivity.EXTRA_OPEN, false)) window.decorView.post { moveTaskToBack(true) }
-        if (!panelMode) preferLowRefreshRate()
-        session = GameSession.from(intent)
-        watch(session)
+        if (!panelMode) {
+            preferLowRefreshRate()
+            // Thor: the bottom screen starts at its right level before its first frame (matched to the top by
+            // default), instead of the bottom panel's own brightness, so both screens look the same at launch.
+            topNow = topLevel(); topAutoNow = topAuto()
+            startLevel = if (prefs.bottomMatchTop) topNow else Brightness.levelOf(prefs.bottomPercent)
+            setWindowBrightness(startLevel)
+            runCatching {
+                for (key in listOf(android.provider.Settings.System.SCREEN_BRIGHTNESS, "screen_brightness_float", android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE))
+                    contentResolver.registerContentObserver(android.provider.Settings.System.getUriFor(key), false, brightnessObserver)
+            }
+        }
+        // One screen: a game starting (Dolphin, launched next, covers this), or the menu opened again after
+        // Android closed it (the game kept running: same session, no new start).
+        val reopened = panelMode && (intent.getBooleanExtra(InGameMenuActivity.EXTRA_OPEN, false) || intent.getBooleanExtra(InGameMenuActivity.EXTRA_QUIT, false))
+        session = GameSession.from(intent) ?: if (panelMode) GameWatch.session else null
+        // One screen: opened with no game running (e.g. a late tap after quitting): nothing to show, so close
+        // at once instead of leaving an empty, invisible window over Delphis.
+        if (panelMode && session == null) { emptyMenu = true; finish(); return }
+        watch(session, announce = !reopened)
+        if (panelMode && intent.getBooleanExtra(InGameMenuActivity.EXTRA_QUIT, false)) window.decorView.post { quitFromHome() }
         setContent {
             WiiTheme(dark = true) {
                 session?.let { s ->
-                    if (panelMode) {
+                    if (panelMode) ScaledUi(uiScale) {
                         val c = LocalWii.current
                         val shape = RoundedCornerShape(20.dp)
                         Box(Modifier.fillMaxSize().padding(8.dp).clip(shape).background(c.bg).border(2.dp, c.accent, shape)) { NowPlaying(s) }
@@ -200,13 +275,74 @@ open class NowPlayingActivity : ComponentActivity() {
         if (!panelMode) blockSystemGestures()
     }
 
+    /**
+     * One screen: the menu's controller shortcuts for what's on screen right now (keys in the Thor's layout:
+     * B = bottom, A = right, Y = left, X = top), kept up to date by the composition.
+     */
+    private var panelKeys: Map<Int, () -> Unit> = emptyMap()
+    /** Shortcuts pressed but not yet let go (they run on release). */
+    private val heldShortcuts = HashMap<Int, () -> Unit>()
+    /** Held for [DELETE_HOLD_MS] instead of pressed: these run instead of the [panelKeys] action (X on a kept save deletes it). */
+    private var panelHolds: Map<Int, () -> Unit> = emptyMap()
+
+    /** One screen: the panel's width. [wide] (the controls map showing) = 60% of the screen, so the drawing can be big. */
+    private fun panelWidth(wide: Boolean): Int {
+        val dm = resources.displayMetrics
+        val normal = minOf((470 * dm.density * uiScale).toInt(), (dm.widthPixels * 0.66f).toInt())
+        return if (wide) maxOf(normal, (dm.widthPixels * 0.60f).toInt()) else normal
+    }
+    private var panelWide = false
+    private fun setPanelWide(wide: Boolean) {
+        if (!panelMode || wide == panelWide) return
+        panelWide = wide
+        window.setLayout(panelWidth(wide), WindowManager.LayoutParams.MATCH_PARENT)
+    }
+
     override fun dispatchKeyEvent(raw: KeyEvent): Boolean {
         if (!panelMode) return super.dispatchKeyEvent(raw)
         // One screen: controllers that don't report standard keys (e.g. a Switch Pro Controller) are translated.
         val event = io.github.hiramrg.delphis.platform.PadKeys.translate(raw, prefs, true)
+        // The action runs when the button is let go, so the whole press stays here: acting on the press
+        // sent its release (and sometimes the press) to the game once the menu closed.
+        if (event.action == KeyEvent.ACTION_UP) heldShortcuts.remove(event.keyCode)?.let { action ->
+            CrashLog.event("menu shortcut ${KeyEvent.keyCodeToString(event.keyCode)}")
+            val hold = panelHolds[event.keyCode]?.takeIf { event.eventTime - event.downTime >= DELETE_HOLD_MS }
+            (hold ?: action)()
+            return true
+        }
+        panelKeys[event.keyCode]?.let { action ->
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) heldShortcuts[event.keyCode] = action
+            // Held long enough: the hold action instead (once), and the release does nothing.
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 && event.eventTime - event.downTime >= DELETE_HOLD_MS)
+                panelHolds[event.keyCode]?.let { hold -> if (heldShortcuts.remove(event.keyCode) != null) hold() }
+            return true
+        }
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            (event.keyCode == KeyEvent.KEYCODE_BUTTON_L1 || event.keyCode == KeyEvent.KEYCODE_BUTTON_R1)) {
+            tabStep = (tabStep.first + 1) to (if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L1) -1 else 1)
+            return true
+        }
         if (super.dispatchKeyEvent(event)) return true
-        if (event !== raw) io.github.hiramrg.delphis.platform.PadKeys.fallback(event)?.let { return super.dispatchKeyEvent(it) }
-        return false
+        val fb = io.github.hiramrg.delphis.platform.PadKeys.fallback(event)?.let { super.dispatchKeyEvent(it) } ?: false
+        // A controller button nothing here uses does nothing (never Android's own meaning, e.g. B as Back twice).
+        return fb || io.github.hiramrg.delphis.platform.PadKeys.isPadButton(raw)
+    }
+
+    /** Presses the button with the controller's focus ring (D-pad + A). False when nothing has focus. */
+    private fun pressFocused(): Boolean {
+        val t = android.os.SystemClock.uptimeMillis()
+        val down = KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0)
+        if (!super.dispatchKeyEvent(down)) return false
+        super.dispatchKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+        return true
+    }
+
+    private val triggerKeys = io.github.hiramrg.delphis.platform.TriggerKeys()
+
+    /** One screen: triggers that are only axes (Xbox) still reach the menu's L2 / R2 shortcuts. */
+    override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {
+        if (panelMode && triggerKeys.onMotion(event) { dispatchKeyEvent(it) }) return true
+        return super.dispatchGenericMotionEvent(event)
     }
 
     /** One screen: a controller connected while the game runs (it only works after a restart, and the touch buttons stay until then). */
@@ -214,13 +350,14 @@ open class NowPlayingActivity : ComponentActivity() {
     private val padsAtStart = mutableSetOf<String>()
     private val padListener = object : android.hardware.input.InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) {
+            PadGlyphs.update(true)
             if (session == null || GameLauncher.busy) return
             val pad = DeviceInfo.gamepads().firstOrNull { it.name !in padsAtStart } ?: return
             padsAtStart += pad.name
             padJoined = pad.name
             DolphinExitService.openMenu()
         }
-        override fun onInputDeviceRemoved(deviceId: Int) = Unit
+        override fun onInputDeviceRemoved(deviceId: Int) = PadGlyphs.update(true)
         override fun onInputDeviceChanged(deviceId: Int) = Unit
     }
 
@@ -316,6 +453,9 @@ open class NowPlayingActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (panelMode && intent.getBooleanExtra(InGameMenuActivity.EXTRA_QUIT, false)) { quitFromHome(); return }
+        // One screen: just opening the menu over the running game (the intent carries the session, it's not a new game).
+        if (panelMode && intent.getBooleanExtra(InGameMenuActivity.EXTRA_OPEN, false)) return
         if (intent.getBooleanExtra(EXTRA_RESUMED, false)) {
             // Back from the home screen: this window came to the front, so give focus back to the game.
             window.decorView.postDelayed({
@@ -331,26 +471,44 @@ open class NowPlayingActivity : ComponentActivity() {
     }
 
     /** Lets the rest of the app know which game is running, to spot it stopping unexpectedly. */
-    private fun watch(s: GameSession?) {
-        if (panelMode && s != null) DolphinExitService.gameStarted(this, s.key)
+    private fun watch(s: GameSession?, announce: Boolean = true) {
+        if (panelMode && s != null && announce) DolphinExitService.gameStarted(this, s.key)
+        // Select + L1 / R1 save and load while the game runs (on the Thor too).
+        DolphinExitService.quickButtons(s != null && prefs.quickSaveButtons, prefs.quickLoadHoldMs, s != null && prefs.screenshotButton)
+        // Saves when the screen turns off, every few minutes and at low battery (Settings → Saves).
+        DolphinExitService.gameSession(s != null)
         GameWatch.session = s
         GameWatch.unexpectedStop.value = false
         GameWatch.suspended.value = false
         // The player went to the home screen / another app: hide with the game (it comes back with it).
-        GameWatch.onSuspended = { gone -> runOnUiThread { updateCounting(); if (gone) moveTaskToBack(true) } }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        recordPlayTime() // banked as we go, in case the process is killed without finishing
+        // (One screen: nothing to hide, the menu is already behind the game.)
+        GameWatch.onSuspended = { gone -> runOnUiThread { updateCounting(); if (gone && !panelMode) moveTaskToBack(true) } }
     }
 
     override fun onDestroy() {
+        if (isFinishing) PadGlyphs.unpin()
+        if (emptyMenu) {
+            runCatching { getSystemService(android.hardware.input.InputManager::class.java).unregisterInputDeviceListener(padListener) }
+            runCatching { unregisterReceiver(screenReceiver) }
+            super.onDestroy()
+            return
+        }
         if (panelMode) runCatching { getSystemService(android.hardware.input.InputManager::class.java).unregisterInputDeviceListener(padListener) }
+        else runCatching { contentResolver.unregisterContentObserver(brightnessObserver) }
         removeFocusSink()
         runCatching { unregisterReceiver(screenReceiver) }
+        if (isFinishing && panelMode && !quitting) {
+            // One screen: Android closed the menu (e.g. after its Home button) but the game is still running in
+            // Dolphin. Keep the session, the pill and the shortcut; the menu opens again from them.
+            recordPlayTime(); session?.let { if (unsaved > 0) prefs.addPlayTime(it.key, unsaved) }; unsaved = 0L
+            GameWatch.onSuspended = null
+            GameWatch.menuOpen = false
+            io.github.hiramrg.delphis.platform.CrashLog.event("in-game menu closed by Android; the game keeps running")
+            super.onDestroy()
+            return
+        }
         if (isFinishing && panelMode) DolphinExitService.gameEnded()
-        if (isFinishing) { DolphinExitService.hideSides(); recordPlayTime(); session?.let { if (unsaved > 0) prefs.addPlayTime(it.key, unsaved) }; unsaved = 0L; GameWatch.session = null; GameWatch.onSuspended = null; GameWatch.suspended.value = false }
+        if (isFinishing) { DolphinExitService.hideSides(); DolphinExitService.quickButtons(false); DolphinExitService.gameSession(false); recordPlayTime(); session?.let { if (unsaved > 0) prefs.addPlayTime(it.key, unsaved) }; unsaved = 0L; GameWatch.session = null; GameWatch.onSuspended = null; GameWatch.suspended.value = false }
         super.onDestroy()
     }
 
@@ -373,10 +531,33 @@ open class NowPlayingActivity : ComponentActivity() {
         }
     }
 
-    /** The system brightness as a 0-1 window level (where a fade from "bright" starts). */
-    private fun systemBrightness(): Float =
-        runCatching { android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f }
-            .getOrDefault(0.5f).coerceIn(0.05f, 1f)
+    /**
+     * The top screen's brightness as a window level (0..1): Android's exact brightness float when it can be
+     * read, otherwise its 0..255 setting converted the way Android converts it. No floor, so a dim top at
+     * night gives an equally dim bottom.
+     */
+    private fun topLevel(): Float {
+        val cr = contentResolver
+        runCatching { android.provider.Settings.System.getFloat(cr, "screen_brightness_float") }.getOrNull()
+            ?.takeIf { it in 0f..1f }?.let { return it.coerceAtLeast(Brightness.MIN_LEVEL) }
+        return runCatching { Brightness.levelOfSetting(android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS)) }
+            .getOrDefault(0.4f)
+    }
+
+    /** Auto-brightness on: Android doesn't share the live level, so matching uses the top's last set level. */
+    private fun topAuto(): Boolean = runCatching {
+        android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE) ==
+            android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+    }.getOrDefault(false)
+
+    /** The top screen's level, kept up to date while the game runs (quick settings change it mid-game). */
+    private var topNow by androidx.compose.runtime.mutableFloatStateOf(0.4f)
+    private var topAutoNow by androidx.compose.runtime.mutableStateOf(false)
+    /** The bottom screen's window level set before the first frame, where the fades start from. */
+    private var startLevel = -1f
+    private val brightnessObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) { topNow = topLevel(); topAutoNow = topAuto() }
+    }
 
     private fun setWindowBrightness(level: Float) {
         window.attributes = window.attributes.apply { screenBrightness = level }
@@ -390,8 +571,8 @@ open class NowPlayingActivity : ComponentActivity() {
     private fun applyAndRestart(s: GameSession, preset: Preset, remember: Boolean) {
         busy = "Restarting the game with the new controls…"
         GameLauncher.run(this) {
-            // One screen: the menu steps aside first, so Dolphin is in front for its own menu (autosave, exit).
-            if (panelMode) { moveTaskToBack(true); delay(450) }
+            // One screen: Dolphin comes to the front first, for its own menu (autosave, exit).
+            if (panelMode) { bridge.bringToFront(s.uri, DeviceInfo.screenRoles(this@NowPlayingActivity, prefs.swapScreens).topDisplayId); delay(700) }
             val applied = MainActivity.applyPreset(this@NowPlayingActivity, bridge, prefs, s.info.gameId, preset)
             if (remember) prefs.setPresetFor(s.key, preset.id)
             val roles = DeviceInfo.screenRoles(this@NowPlayingActivity, prefs.swapScreens)
@@ -415,10 +596,17 @@ open class NowPlayingActivity : ComponentActivity() {
     /** Closes the game and Dolphin, then shows Delphis' game list (or the frontend that started the game). */
     private fun backToMainMenu() {
         busy = "Closing the game…"
+        quitting = true
         GameLauncher.run(this) {
-            if (panelMode) { moveTaskToBack(true); delay(450) }
+            if (panelMode) (session ?: GameWatch.session)?.let { s0 ->
+                bridge.bringToFront(s0.uri, DeviceInfo.screenRoles(this@NowPlayingActivity, prefs.swapScreens).topDisplayId); delay(700)
+            }
             val roles = DeviceInfo.screenRoles(this@NowPlayingActivity, prefs.swapScreens)
             bridge.closeDolphin(roles.topDisplayId, "Closing the game…")
+            // The game is closed: Delphis' Home mustn't see it as still running when it comes back (it would offer
+            // "Back to game" and mark the game as gone to the background).
+            GameWatch.session = null
+            GameWatch.suspended.value = false
             // Show the game list (or the frontend that started the game) on the top screen, where the game was, and close this one.
             val menu = session?.returnTo?.let { frontendIntent(it) }
                 ?: Intent(this@NowPlayingActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -437,18 +625,25 @@ open class NowPlayingActivity : ComponentActivity() {
         // Who plays (multiplayer): with several players, gyro / tilt / trackpad were left out at launch.
         val gid = s.info.gameId
         val startPlayers = remember(startedAt) { if (gid != null) runCatching { io.github.hiramrg.delphis.platform.Pads.players(prefs, gid) }.getOrDefault(emptyList()) else emptyList() }
+        // The icons stay those of the controller that was Player 1 when the game started (the one Dolphin uses).
+        LaunchedEffect(startPlayers) { PadGlyphs.pin(startPlayers.firstOrNull()?.key) }
         val preset = remember(s.presetId, startPlayers) {
             resolve(s.presetId).let { if (io.github.hiramrg.delphis.platform.Pads.multiplayer(startPlayers)) io.github.hiramrg.delphis.core.Players.multiplayerPreset(it) else it }
         }
-        var mode by remember { mutableStateOf(Mode.VIEW) }
-        // ☀ pill: the bottom screen's normal brightness (awake, or dimming off). The dimmed level is set in Settings.
-        var brightness by remember { mutableIntStateOf(prefs.bottomBrightness ?: (systemBrightness() * 100).roundToInt()) }
-        var brightnessChosen by remember { mutableStateOf(prefs.bottomBrightness != null) }
-        val dimLevel = remember { prefs.brightnessPercent }
+        var mode by remember { mutableStateOf(if (io.github.hiramrg.delphis.platform.TestHooks.inGameChange) Mode.CHANGE else Mode.VIEW) }
+        // ☀ pill: the bottom screen's normal brightness (awake, or dimming off): the top screen's (default) or the
+        // player's own level. "Dim" lowers it by the strength chosen in Settings.
+        var matchTop by remember { mutableStateOf(prefs.bottomMatchTop) }
+        var ownPercent by remember { mutableIntStateOf(prefs.bottomPercent) }
+        val dimStrength = remember { prefs.dimStrength }
+        val normalLevel = if (matchTop) topNow else Brightness.levelOf(ownPercent)
         var showBrightness by remember { mutableStateOf(false) }
         var confirmExit by remember { mutableStateOf(false) }
+        var exitDontAsk by remember { mutableStateOf(false) }
         // Set when a change needs the game restarted; shows the confirmation first.
         var restartAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+        // "Restart" from the action row (no new controls): the confirmation says so.
+        var plainRestart by remember { mutableStateOf(false) }
         // Set when closing the game needs the close-games helper, which isn't turned on yet.
         var helperPrompt by remember { mutableStateOf<(() -> Unit)?>(null) }
         // Closing/restarting goes through here: asks once to turn on the helper if it's off.
@@ -458,7 +653,16 @@ open class NowPlayingActivity : ComponentActivity() {
         }
 
         // Bottom-screen trackpad (trackpad presets): Map / Trackpad switch, finger-on-pad state, speed.
-        var padView by remember(preset.id) { mutableStateOf(preset.isTrackpad) }
+        // (One screen has no second screen to use as a trackpad: such presets show their map there.)
+        var padView by remember(preset.id) { mutableStateOf(preset.isTrackpad && !panelMode) }
+        // Change controls: the layout under the cursor, and the game's layouts (no gyro / trackpad ones with 2+ players).
+        var changeCandidate by remember { mutableStateOf<Preset?>(null) }
+        val changeGroups = remember(s.key, startPlayers.size) {
+            val suggestion = GameDatabase.suggest(s.info)
+            val many = startPlayers.size > 1
+            fun ok(list: List<Preset>) = if (many) list.filter { !it.isTrackpad && !it.isGyro() } else list
+            PresetGroups(ok(store.withEdits(s.key, suggestion.choices)), ok(store.withEdits(s.key, suggestion.alternatives)), ok(store.mine(s.key)))
+        }
         var padActive by remember { mutableStateOf(false) }
         var padBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         var padSpeed by remember(s.key) { mutableStateOf(prefs.trackpadSpeed(s.key)) }
@@ -470,14 +674,136 @@ open class NowPlayingActivity : ComponentActivity() {
         val screenGid = gid?.takeIf { s.info.platform == io.github.hiramrg.delphis.core.Platform.GAMECUBE }
         var screenChoice by remember { mutableStateOf(screenGid?.let { prefs.screenFor(it) }) }
         val runningScreen = remember(startedAt) { screenGid?.let { prefs.screenFor(it) } }
-        var showPicture by remember { mutableStateOf(false) }
+        var showPicture by remember { mutableStateOf(io.github.hiramrg.delphis.platform.TestHooks.pictureTab != null) }
         // Looks: the game's post-processing shader; a change applies when the game starts again.
         val lookGid = gid?.takeIf { prefs.looksEnabled }
         var gameLook by remember { mutableStateOf(lookGid?.let { prefs.lookFor(it) }) }
         val runningLook = remember(startedAt) { lookGid?.let { prefs.lookFor(it) } }
-        var pictureTab by remember { mutableIntStateOf(0) }
+        var pictureTab by remember { mutableIntStateOf(io.github.hiramrg.delphis.platform.TestHooks.pictureTab ?: 0) }
         var pictureBefore by remember { mutableStateOf<Pair<io.github.hiramrg.delphis.core.GameScreen.Choice?, io.github.hiramrg.delphis.core.Looks.Look?>?>(null) }
-        fun openPicture(tab: Int) { pictureBefore = screenChoice to gameLook; pictureTab = tab; showBrightness = false; showPicture = true }
+        // Resolution: the Picture panel's third tab (needs a restart).
+        var gameRes by remember { mutableStateOf(gid?.let { prefs.resolutionFor(it) }) }
+        val runningRes = remember(startedAt) { gid?.let { prefs.resolutionFor(it) } }
+        var resBefore by remember { mutableStateOf(gameRes) }
+        val resAdvice = remember { io.github.hiramrg.delphis.platform.DeviceInfo.resolutionAdvice(this@NowPlayingActivity) }
+        // The D-pad moves a glow; the bottom button picks the card under it.
+        var lookCursor by remember { mutableStateOf(gameLook) }
+        var resCursor by remember { mutableStateOf(gameRes) }
+        // Saves tab: load one of the game's saves, or make a fresh autosave, without leaving the game.
+        var showSaves by remember { mutableStateOf(io.github.hiramrg.delphis.platform.TestHooks.savesTab) }
+        fun openPicture(tab: Int) { pictureBefore = screenChoice to gameLook; resBefore = gameRes; lookCursor = gameLook; resCursor = gameRes; pictureTab = tab; showBrightness = false; showSaves = false; showPicture = true }
+        var savesVersion by remember { mutableIntStateOf(0) }
+        var saveCursor by remember { mutableIntStateOf(0) }
+        var savesBusy by remember { mutableStateOf(false) }
+        var savesStatus by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+        val gameSaves by produceState(io.github.hiramrg.delphis.platform.TestHooks.saves, gid, savesVersion, showSaves) {
+            if (showSaves && gid != null && io.github.hiramrg.delphis.platform.TestHooks.saves.isEmpty()) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { bridge.saves(gid) }
+            }
+        }
+        val helperDown = !DolphinExitService.runningState.value && !io.github.hiramrg.delphis.platform.TestHooks.helperUp
+        // One screen: Delphis' menu covers Dolphin, so it steps aside first (the helper presses Dolphin's own menu).
+        fun loadSave(e: io.github.hiramrg.delphis.platform.DolphinBridge.SaveEntry) {
+            val id = gid ?: return
+            if (savesBusy) return
+            savesBusy = true
+            savesStatus = "Loading the save from ${formatSaveTime(e.savedAt)}…" to false
+            if (panelMode) resumeGame()
+            this@NowPlayingActivity.lifecycleScope.launch {
+                if (panelMode) delay(700)
+                val ok = bridge.loadSaveInGame(id, e)
+                savesBusy = false; saveCursor = 0; savesVersion++
+                savesStatus = if (ok) "Loaded ${if (e.kind == io.github.hiramrg.delphis.platform.DolphinBridge.SaveKind.KEPT) e.name ?: formatSaveTime(e.savedAt) else formatSaveTime(e.savedAt)}. Where you were is kept as \u201cBefore loading\u201d." to false
+                else "Couldn't load it. Try again, or use Dolphin's menu → Load State." to true
+                if (!ok && panelMode) DolphinExitService.openMenu()
+            }
+        }
+        fun saveNow() {
+            val id = gid ?: return
+            if (savesBusy) return
+            savesBusy = true
+            savesStatus = "Saving…" to false
+            if (panelMode) resumeGame()
+            this@NowPlayingActivity.lifecycleScope.launch {
+                if (panelMode) delay(700)
+                val ok = bridge.saveNow(id)
+                savesBusy = false; saveCursor = 0; savesVersion++
+                savesStatus = if (ok) "Saved. It's the latest autosave now." to false
+                else (if (prefs.saveStatesOff) "Couldn't save: Dolphin's Enable Savestates setting is off." else "Couldn't save. Try again in a moment.") to true
+                if (panelMode) { delay(300); DolphinExitService.openMenu() }
+            }
+        }
+        // A save's pop-up (Load, Keep / Rename, Delete) and what follows it; tapping or A on a save opens it.
+        val saveFlow = remember(gid) {
+            SaveFlow(
+                this@NowPlayingActivity.lifecycleScope,
+                SaveActions(
+                    keep = { e, name ->
+                        val id = gid
+                        if (id == null) io.github.hiramrg.delphis.platform.DolphinBridge.KeepResult.FAILED
+                        else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { bridge.keepSave(id, e, name) }
+                            .also { if (it == io.github.hiramrg.delphis.platform.DolphinBridge.KeepResult.KEPT) prefs.rememberKeptName(id, KeptSaves.cleanName(name)) }
+                    },
+                    delete = { e -> val id = gid; id != null && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { bridge.deleteKept(id, e.keptId) } },
+                ),
+                yourNames = { gid?.let { prefs.keptNames(it) }.orEmpty() },
+                load = { e -> loadSave(e) },
+            ) { msg, bad -> savesStatus = msg to bad; saveCursor = 0; savesVersion++ }
+        }
+        LaunchedEffect(gameSaves, showSaves) { if (showSaves) testOpen(saveFlow, gameSaves) }
+        LaunchedEffect(showSaves) { if (!showSaves) saveFlow.close() }
+        // A message replaces "Safe to load" for a few seconds (not while something is still running).
+        LaunchedEffect(savesStatus, savesBusy) { if (savesStatus != null && !savesBusy) { delay(6_000); savesStatus = null } }
+        val picTabs = pictureTabs(screenChoice != null, gameLook != null, gameRes != null)
+        val picShown = if (pictureTab in picTabs) pictureTab else picTabs.first()
+        val hasPicture = screenChoice != null || gameLook != null || gameRes != null
+        // What needs a restart: the shape / 16:9 fill (the sides change right away), the look, the sharpness.
+        val pictureChanged = run {
+            val sc = screenChoice
+            (runningScreen != null && sc != null && (sc.shape != runningScreen.shape ||
+                (sc.shape == io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE && sc.fill != runningScreen.fill))) ||
+                (gameLook != null && gameLook != runningLook) || (gameRes != null && gameRes != runningRes)
+        }
+        /** Cancel: back to what was set when the Picture tab opened, then the Controls tab. */
+        fun cancelPicture() {
+            resBefore?.let { r -> gameRes = r; gid?.let { prefs.setResolutionFor(it, r) } }
+            pictureBefore?.let { (bs, bl) ->
+                if (bs != null) { screenChoice = bs; screenGid?.let { prefs.setScreenFor(it, bs) } }
+                if (bl != null) { gameLook = bl; lookGid?.let { prefs.setLookFor(it, bl) } }
+            }
+            showPicture = false
+        }
+        // The autosave couldn't be loaded when the game started: offer it (one screen: the menu opens for it).
+        val resumeFailed = io.github.hiramrg.delphis.platform.ResumeNotice.failed.value?.takeIf { it.gameId == gid }
+        LaunchedEffect(resumeFailed) {
+            if (resumeFailed == null || !panelMode) return@LaunchedEffect
+            while (GameLauncher.busy) delay(300)
+            delay(500)
+            DolphinExitService.openMenu()
+        }
+        val loadAutosave = {
+            val f = io.github.hiramrg.delphis.platform.ResumeNotice.failed.value
+            io.github.hiramrg.delphis.platform.ResumeNotice.failed.value = null
+            if (panelMode) resumeGame()
+            gid?.let { id ->
+                this@NowPlayingActivity.lifecycleScope.launch {
+                    delay(700)
+                    // Didn't work either: the notice comes back saying so (never a button that does nothing).
+                    if (!bridge.loadAutosaveNow(id) && f != null) {
+                        io.github.hiramrg.delphis.platform.ResumeNotice.failed.value =
+                            io.github.hiramrg.delphis.platform.ResumeNotice.Failed(f.gameId, f.savedAt, helperOff = !DolphinExitService.running, retried = true)
+                    }
+                }
+            }
+            Unit
+        }
+        // The helper isn't running: the notice's blue button opens Accessibility instead (back here it becomes "Load it").
+        val helperUp = DolphinExitService.runningState.value || io.github.hiramrg.delphis.platform.TestHooks.helperUp
+        val resumeAction = { if (helperUp) loadAutosave() else DolphinExitService.openSettings(this@NowPlayingActivity) }
+        // The Picture list's columns (2, or 3 on a short panel): the D-pad's up / down step.
+        var pictureCols by remember { mutableIntStateOf(2) }
+        // The Map / List toggle: L2 / R2 on one screen bump this.
+        var controlsToggle by remember { mutableIntStateOf(0) }
         val sideColour by produceState(android.graphics.Color.rgb(75, 58, 143), screenGid) {
             screenGid?.let { value = io.github.hiramrg.delphis.platform.SideFill.colourOf(io.github.hiramrg.delphis.platform.CoverArt(this@NowPlayingActivity).load(it)) }
         }
@@ -491,7 +817,8 @@ open class NowPlayingActivity : ComponentActivity() {
 
         // RetroAchievements: unlock badges (top screen over the game, bottom screen here, or both) and the 🏆 list.
         val achievements = rememberAchievements(prefs, s.key, s.info)
-        var showAchievements by remember { mutableStateOf(false) }
+        var showAchievements by remember { mutableStateOf(io.github.hiramrg.delphis.platform.TestHooks.achievementsTab >= 0) }
+        var achFilter by remember { mutableStateOf(AchFilter.entries.getOrNull(io.github.hiramrg.delphis.platform.TestHooks.achievementsTab) ?: AchFilter.ALL) }
         var bottomPopup by remember { mutableStateOf<io.github.hiramrg.delphis.platform.Achievements.Popup?>(null) }
         LaunchedEffect(startedAt) {
             val ctx = this@NowPlayingActivity
@@ -500,12 +827,12 @@ open class NowPlayingActivity : ComponentActivity() {
                 var shownOnTop = false
                 if (where != "bottom") {
                     val badge = io.github.hiramrg.delphis.platform.Achievements.badge(ctx, popup.unlock.badgeUrl())
-                    shownOnTop = DolphinExitService.showAchievement(popup, badge, topDisplay)
+                    shownOnTop = DolphinExitService.showAchievement(popup, badge, topDisplay, prefs.raBadgeSeconds * 1000L)
                 }
                 // Bottom screen when chosen, or when the top-screen helper isn't on.
                 if (where != "top" || !shownOnTop) {
                     bottomPopup = popup
-                    delay(5_000)
+                    delay(prefs.raBadgeSeconds * 1000L)
                     bottomPopup = null
                     delay(400)
                 }
@@ -524,6 +851,7 @@ open class NowPlayingActivity : ComponentActivity() {
                 mode != Mode.VIEW -> mode = Mode.VIEW
                 showAchievements -> showAchievements = false
                 showPicture -> showPicture = false
+                showSaves -> showSaves = false
                 panelMode -> resumeGame()
                 prefs.skipExitWarning -> closingGame { backToMainMenu() }
                 else -> confirmExit = true
@@ -535,7 +863,8 @@ open class NowPlayingActivity : ComponentActivity() {
         // (so it can't press "Main menu" by accident). Menus, dialogs and the editor keep it bright.
         val screenMode = remember { prefs.bottomScreenMode }
         val delayMs = remember { prefs.dimDelaySeconds * 1000L }
-        var autoDim by remember { mutableStateOf(!panelMode && screenMode != BottomScreen.Mode.ON) }
+        var autoDim by remember { mutableStateOf(!panelMode && screenMode != BottomScreen.Mode.ON && !prefs.autoDimOffFor(gid)) }
+        var autoDimAlways by remember { mutableStateOf(prefs.autoDimOffFor(gid)) }
         var idle by remember { mutableStateOf(false) }
         var lastTouch by remember { mutableLongStateOf(0L) }
         val overlayOpen = confirmExit || restartAction != null || helperPrompt != null || busy != null
@@ -546,39 +875,44 @@ open class NowPlayingActivity : ComponentActivity() {
             delay(delayMs)
             idle = true
         }
-        val look = BottomScreen.look(screenMode, autoDim, idle, screenOff, keepBright)
+        // An achievement pop-up lights a dimmed screen up while it shows, then it goes back down (no touch needed).
+        val wakeForAch = remember { prefs.dimWakeForAchievements }
+        val eventWake = !panelMode && wakeForAch && bottomPopup != null
+        val padOnScreen = mode == Mode.VIEW && preset.isTrackpad && padView && !showAchievements && !showPicture && !showSaves
+        val look = BottomScreen.look(screenMode, autoDim, idle, screenOff, keepBright, eventWake, padOnScreen)
         val dimmedNow by rememberUpdatedState(look != BottomScreen.Look.BRIGHT)
         // Touches on the trackpad aim; they never wake, dim or get swallowed.
         val padHit by rememberUpdatedState<(androidx.compose.ui.geometry.Offset) -> Boolean> { p ->
-            mode == Mode.VIEW && padView && !showAchievements && padBounds?.contains(p) == true
+            mode == Mode.VIEW && padView && !showAchievements && !showPicture && !showSaves && padBounds?.contains(p) == true
         }
 
-        // Window brightness: the chosen normal level when bright (the system level until one is chosen);
-        // the dimmed level (never brighter than normal) when dimmed. Changes fade over FADE_MS.
+        // Window brightness: the normal level when bright (the top screen's, or the player's own), a share of it
+        // when dimmed, the minimum when black. Never handed back to Android: that would use the bottom panel's
+        // own brightness, which doesn't match the top. Going down fades slowly, waking is quick.
+        val dimLevel = Brightness.dimmed(normalLevel, dimStrength)
         val target: Float? = when {
             panelMode -> null
-            showBrightness -> Prefs.windowBrightness(brightness)
-            look == BottomScreen.Look.BRIGHT -> if (brightnessChosen) Prefs.windowBrightness(brightness) else null
-            look == BottomScreen.Look.DIM -> Prefs.windowBrightness(minOf(dimLevel, brightness))
-            else -> Prefs.windowBrightness(0)
+            showBrightness || look == BottomScreen.Look.BRIGHT -> normalLevel
+            look == BottomScreen.Look.DIM -> dimLevel
+            else -> Brightness.MIN_LEVEL
         }
-        val level = remember { Animatable(-1f) } // -1 = follow the system brightness
+        val level = remember { Animatable(if (startLevel >= 0f) startLevel else normalLevel) }
+        // While the panel is open the slider moves the screen at once; opening it on a dimmed screen fades up first.
+        var panelSettled by remember { mutableStateOf(false) }
+        LaunchedEffect(showBrightness) {
+            panelSettled = false
+            if (showBrightness) { delay(BottomScreen.FADE_UP_MS + 40L); panelSettled = true }
+        }
         LaunchedEffect(target) {
-            val to = target ?: systemBrightness()
-            if (showBrightness) {
-                level.snapTo(to); setWindowBrightness(to)
-                return@LaunchedEffect
-            }
-            if (level.value < 0f) level.snapTo(systemBrightness())
-            level.animateTo(to, tween(BottomScreen.FADE_MS)) { setWindowBrightness(value) }
-            if (target == null) {
-                level.snapTo(-1f)
-                setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
-            }
+            val to = target ?: return@LaunchedEffect
+            if (showBrightness && panelSettled) { level.snapTo(to); setWindowBrightness(to); return@LaunchedEffect }
+            val ms = if (to >= level.value) BottomScreen.FADE_UP_MS else BottomScreen.FADE_DOWN_MS
+            level.animateTo(to, tween(ms)) { setWindowBrightness(value) }
         }
-        val blackAlpha by animateFloatAsState(if (look == BottomScreen.Look.BLACK) 1f else 0f, tween(BottomScreen.FADE_MS), label = "black")
+        val black = look == BottomScreen.Look.BLACK
+        val blackAlpha by animateFloatAsState(if (black) 1f else 0f, tween(if (black) BottomScreen.FADE_DOWN_MS else BottomScreen.FADE_UP_MS), label = "black")
         // Firmwares that ignore per-display brightness still get darker pixels at the lowest settings.
-        val contentAlpha = if ((look == BottomScreen.Look.DIM && minOf(dimLevel, brightness) <= 5) || brightness <= 3) 0.6f else 1f
+        val contentAlpha = if (!panelMode && ((look == BottomScreen.Look.DIM && dimLevel <= 0.05f) || normalLevel <= 0.03f)) 0.6f else 1f
 
         Box(
             Modifier.fillMaxSize().pointerInput(Unit) {
@@ -595,40 +929,74 @@ open class NowPlayingActivity : ComponentActivity() {
         ) {
             StatusBanner(Modifier.alpha(contentAlpha * fade))
             Column(Modifier.fillMaxSize().alpha(contentAlpha).padding(start = 10.dp, end = 10.dp, top = 28.dp, bottom = 6.dp)) {
-                // ---------------- top bar: chips only (Home | 🏆 ▭ ✦ ☀), then the game's name on its own line
-                Row(Modifier.fillMaxWidth().alpha(fade), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // ---------------- header: the same on the Thor's bottom screen and the one-screen menu (cover, game,
+                // controls in use; ▶ Resume over the game on one screen, ☀ on the Thor), then the tabs.
+                val changeFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+                val padName = if (panelMode) io.github.hiramrg.delphis.platform.rememberPads(prefs).firstOrNull()?.name else null
+                Row(Modifier.fillMaxWidth().alpha(fade), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GameThumb(gid, s.info.platform)
+                    Column(Modifier.weight(1f)) {
+                        CapsLabel(if (panelMode) "Paused · Delphis" else "Playing")
+                        ScrollingTitle(s.info.title, 14.sp, start = true)
+                        val controlsLine = (if (!s.applied) "⚠ not applied · " else "") +
+                            (if (panelMode) (padName?.let { "🎮 $it · " } ?: "👆 Touch controls · ") else "") + preset.controller.label
+                        Text(
+                            controlsLine, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 2, onTextLayout = { TextFit.check(controlsLine, it) },
+                            color = if (s.applied) LocalWii.current.textDim else MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     if (panelMode) {
                         val resumeFocus = remember { androidx.compose.ui.focus.FocusRequester() }
                         LaunchedEffect(openSignal) { delay(150); runCatching { resumeFocus.requestFocus() } }
-                        TopChip("▶ Resume", modifier = Modifier.focusRequester(resumeFocus)) { resumeGame() }
-                    }
-                    TopChip(if (panelMode) "Quit game" else "⌂ Home") { if (prefs.skipExitWarning) backToMainMenu() else confirmExit = true }
-                    Spacer(Modifier.weight(1f))
-                    if (achievements != null && mode == Mode.VIEW) AchievementsChip(
-                        achievements, onClick = { showAchievements = !showAchievements }, compact = true, active = showAchievements,
-                    )
-                    screenChoice?.let { sc ->
-                        TopChip("▭ " + (if (sc.shape == io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE) "16:9" else "4:3"), on = showPicture && pictureTab == 0) {
-                            if (showPicture) showPicture = false else openPicture(0)
+                        // D-pad down goes straight to the action buttons instead of stopping at the map's toggle.
+                        PanelBtn("▶ Resume", if (showPicture || showSaves) null else "A", false, Modifier.focusRequester(resumeFocus).focusProperties { if (mode == Mode.VIEW && !(preset.isTrackpad && padView)) down = changeFocus }) { resumeGame() }
+                    } else {
+                        // Trackpad on screen: the action row is replaced by the pad's controls, so Quit stays up here.
+                        if (preset.isTrackpad && padView && mode == Mode.VIEW && !showPicture && !showSaves && !showAchievements) TopChip("Quit") { if (prefs.skipExitWarning) closingGame { backToMainMenu() } else confirmExit = true }
+                        TopChip("📷", modifier = Modifier.padding(end = 6.dp)) { takeScreenshot() }
+                        TopChip("☀", on = showBrightness) {
+                            showPicture = false; showSaves = false
+                            showBrightness = !showBrightness
                         }
-                    }
-                    gameLook?.let { l ->
-                        TopChip("✦ " + l.label, on = showPicture && (pictureTab == 1 || screenChoice == null)) {
-                            if (showPicture) showPicture = false else openPicture(1)
-                        }
-                    }
-                    if (!panelMode) TopChip("☀", on = showBrightness) {
-                        showPicture = false
-                        showBrightness = !showBrightness
                     }
                 }
-                Column(Modifier.fillMaxWidth().padding(top = 6.dp).alpha(fade), horizontalAlignment = Alignment.CenterHorizontally) {
-                    ScrollingTitle(s.info.title)
-                    Text(
-                        (if (!s.applied) "⚠ not applied · " else "") + preset.controller.label,
-                        fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        color = if (s.applied) LocalWii.current.textDim else MaterialTheme.colorScheme.tertiary,
+                // Tabs: Controls · Achievements · Picture (L1 / R1 on one screen; touch on the Thor, whose buttons belong to Dolphin).
+                val tabs = buildList {
+                    add(0)
+                    if (achievements != null) add(1)
+                    if (hasPicture) add(2)
+                    if (gid != null) add(3)
+                }
+                val tab = when { showSaves && gid != null -> 3; showPicture -> 2; showAchievements -> 1; else -> 0 }
+                fun selectTab(t: Int) {
+                    showBrightness = false
+                    when (t) {
+                        1 -> { showPicture = false; showSaves = false; showAchievements = true }
+                        2 -> { showAchievements = false; openPicture(if (screenChoice != null) 0 else 1) }
+                        3 -> { showAchievements = false; showPicture = false; savesStatus = null; saveCursor = 0; savesVersion++; showSaves = true }
+                        else -> { showAchievements = false; showPicture = false; showSaves = false }
+                    }
+                }
+                LaunchedEffect(tabStep) {
+                    val (seq, dir) = tabStep
+                    if (seq == 0 || mode != Mode.VIEW || tabs.size < 2) return@LaunchedEffect
+                    selectTab(tabs[(tabs.indexOf(tab).coerceAtLeast(0) + dir + tabs.size) % tabs.size])
+                }
+                if (mode == Mode.VIEW && tabs.size > 1) Row(
+                    Modifier.fillMaxWidth().padding(top = 7.dp).alpha(fade),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (panelMode) KeyIcon("L1")
+                    // Tabs: icon beside the name on short screens (width by name), icon over the name on tall ones.
+                    IconTabs(
+                        tabs.map { when (it) { 1 -> Triple(it, "🏆", "Achievements"); 2 -> Triple(it, "▭", "Picture"); 3 -> Triple(it, "↺", "Saves"); else -> Triple(it, "🎮", "Controls") } },
+                        tab, { selectTab(it) }, Modifier.weight(1f),
+                        // The phone panel is narrow: names only, so four tabs, LB / RB and 📷 fit on one line.
+                        iconsWhenShort = !panelMode,
                     )
+                    if (panelMode) KeyIcon("R1")
+                    // 📷 (one screen): a button beside the tabs, not a tab; the menu steps aside first, so the picture is of the game.
+                    if (panelMode) CameraChip { takeScreenshot() }
                 }
                 Spacer(Modifier.height(8.dp))
 
@@ -649,15 +1017,59 @@ open class NowPlayingActivity : ComponentActivity() {
                 // ---------------- middle
                 when (mode) {
                     // Same Thor button map as the game page.
-                    Mode.VIEW -> if (showAchievements && achievements != null) {
+                    Mode.VIEW -> if (showSaves && gid != null) WiiCard(Modifier.weight(1f).fillMaxWidth(), radius = 18.dp, padding = 10.dp) {
+                        when {
+                            helperDown -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                HelperStoppedInfo("which is what loads and makes saves during a game", "Or use Dolphin's own menu: Save State / Load State.")
+                            }
+                            gameSaves.isEmpty() -> NoSavesYet(Modifier.fillMaxWidth())
+                            else -> {
+                                // With a controller the ring sits on the D-pad's save; with touch only the opened one is lit.
+                                val keys = panelMode && !PadGlyphs.touch
+                                val lit = if (keys) saveCursor.coerceIn(0, gameSaves.lastIndex) else saveFlow.entry?.let { gameSaves.indexOf(it) } ?: -1
+                                SavesList(
+                                    gameSaves, lit, { i -> saveCursor = i; if (!savesBusy) gameSaves.getOrNull(i)?.let { saveFlow.show(it) } }, Modifier.fillMaxSize(),
+                                    rowHeight = if (panelMode) 30.dp else 34.dp, small = panelMode,
+                                )
+                            }
+                        }
+                    } else if (showPicture && hasPicture) WiiCard(Modifier.weight(1f).fillMaxWidth(), radius = 18.dp, padding = 10.dp) {
+                        // Picture: the second tab of the same box (the box, the card and the buttons stay put).
+                        val keys = panelMode && !PadGlyphs.touch
+                        PictureChoices(
+                            picTabs, picShown, { pictureTab = it },
+                            screenChoice, screenGid, prefs.gcUseHack, { ch -> screenChoice = ch; screenGid?.let { prefs.setScreenFor(it, ch) } },
+                            gameLook, lookCursor, { l -> gameLook = l; lookCursor = l; lookGid?.let { prefs.setLookFor(it, l) } },
+                            gameRes, resCursor, { l -> gameRes = l; resCursor = l; gid?.let { prefs.setResolutionFor(it, l) } },
+                            resAdvice, keys = keys,
+                            status = when {
+                                !pictureChanged -> pictureExplain(picShown, screenChoice, resAdvice)
+                                s.info.gameId?.let { prefs.autoSaveFor(it) } == true -> "Changed. Apply & restart (autosaved first), or Later for next time."
+                                else -> "Changed. Apply & restart (from the last save), or Later for next time."
+                            },
+                            statusWarn = pictureChanged, shapeKey = if (keys) "X" else null,
+                            modifier = Modifier.fillMaxSize(), onColumns = { pictureCols = it },
+                        )
+                    } else if (showAchievements && achievements != null) {
                         val shape = RoundedCornerShape(16.dp)
                         AchievementList(
                             achievements,
                             Modifier.weight(1f).fillMaxWidth().clip(shape).background(Color(0xFF1F242A)).border(2.dp, Color(0xFF6B5A2E), shape).padding(8.dp),
-                            onClose = { showAchievements = false },
+                            shownFilter = achFilter,
                         )
-                    } else if (!preset.isTrackpad) WiiCard(Modifier.weight(1f).fillMaxWidth(), radius = 18.dp, padding = 8.dp) {
-                        ControlsSwitchable(preset, prefs, s.key, Modifier.fillMaxSize())
+                    } else if (panelMode && PadGlyphs.touch) WiiCard(Modifier.weight(1f).fillMaxWidth(), radius = 18.dp, padding = 14.dp) {
+                        // No controller: what's really on screen is Dolphin's touch buttons, not a controller map.
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CapsLabel("Touch controls")
+                            Text("Dolphin's on-screen buttons", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = LocalWii.current.text)
+                            Text(
+                                "No controller is connected, so you play with the buttons Dolphin draws over the game, set up as ${preset.controller.label}. " +
+                                    "Connect a controller and restart the game to play with it instead.",
+                                fontSize = 12.sp, color = LocalWii.current.textDim, lineHeight = 16.sp,
+                            )
+                        }
+                    } else if (!preset.isTrackpad || panelMode) WiiCard(Modifier.weight(1f).fillMaxWidth(), radius = 18.dp, padding = 8.dp) {
+                        ControlsSwitchable(preset, prefs, s.key, Modifier.fillMaxSize(), toggle = controlsToggle, keysAround = panelMode && !PadGlyphs.touch)
                     } else Column(Modifier.weight(1f).fillMaxWidth()) {
                         Segmented(
                             listOf(false to "▦ Map", true to "◎ Trackpad"), padView, { padView = it },
@@ -693,9 +1105,7 @@ open class NowPlayingActivity : ComponentActivity() {
                             ControlsSwitchable(preset, prefs, s.key, Modifier.fillMaxSize())
                         }
                     }
-                    Mode.CHANGE -> LayoutSwitcher(s, preset, onCancel = { mode = Mode.VIEW }) { chosen ->
-                        restartAction = { mode = Mode.VIEW; applyAndRestart(s, chosen, remember = true) }
-                    }
+                    Mode.CHANGE -> LayoutSwitcher(s, changeGroups, changeCandidate ?: preset, preset, multiplayer = startPlayers.size > 1) { changeCandidate = it }
                     Mode.EDIT -> PresetEditor(
                         base = preset, customId = store.customIdFor(s.key), saveLabel = "Save & restart",
                         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -727,10 +1137,12 @@ open class NowPlayingActivity : ComponentActivity() {
 
                 // ---------------- bottom bar
                 // Multiplayer: what's different for Xbox / PlayStation players (the map uses the Thor's letters).
-                if (mode == Mode.VIEW && !(preset.isTrackpad && padView) && io.github.hiramrg.delphis.platform.Pads.multiplayer(startPlayers)) {
+                if (mode == Mode.VIEW && !showPicture && !showSaves && !showAchievements && !(preset.isTrackpad && padView) && io.github.hiramrg.delphis.platform.Pads.multiplayer(startPlayers)) {
                     ButtonLetterNotes(startPlayers, Modifier.padding(top = 5.dp))
                 }
-                if (mode == Mode.VIEW && preset.isTrackpad && padView) {
+                // The trackpad's own row belongs to the Controls tab only: Picture, Saves and Achievements keep their
+                // buttons (Apply & restart, Save now, the filters) like with any other preset.
+                if (mode == Mode.VIEW && preset.isTrackpad && padView && !showPicture && !showSaves && !showAchievements) {
                     Row(Modifier.fillMaxWidth().padding(top = 6.dp).alpha(fade), verticalAlignment = Alignment.CenterVertically) {
                         PanelBtn("◎ Recenter", null, false) { recenterPointer() }
                         Spacer(Modifier.weight(1f))
@@ -740,10 +1152,99 @@ open class NowPlayingActivity : ComponentActivity() {
                             { padSpeed = it; prefs.setTrackpadSpeed(s.key, it) },
                         )
                     }
+                } else if (mode == Mode.VIEW && showSaves && gid != null) {
+                    // Saves: Back · Save now · Load (or, with the helper stopped, Back · Open Accessibility).
+                    val keys = panelMode && !PadGlyphs.touch
+                    if (!helperDown) SafeToLoadLine(savesStatus, Modifier.fillMaxWidth().padding(top = 5.dp, start = 4.dp, end = 4.dp))
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PanelBtn("Back", if (keys) "B" else null, false, Modifier.weight(1f)) { showSaves = false }
+                        if (helperDown) PanelBtn("Open Accessibility", if (keys) "A" else null, true, Modifier.weight(2f)) { DolphinExitService.openSettings(this@NowPlayingActivity) }
+                        else {
+                            // Load, Keep, Rename and Delete are in each save's pop-up; with a controller A opens the ringed save.
+                            PanelBtn("Save now", if (keys) "X" else null, false, Modifier.weight(1.6f), enabled = !savesBusy) { saveNow() }
+                            if (keys) PanelBtn("Open", "A", true, Modifier.weight(1f), enabled = !savesBusy && gameSaves.isNotEmpty()) {
+                                gameSaves.getOrNull(saveCursor)?.let { saveFlow.show(it) }
+                            }
+                        }
+                    }
+                } else if (mode == Mode.VIEW && showPicture && hasPicture) {
+                    // Picture: always the same buttons in the same places, dimmed until something changed.
+                    val apply = { applyAndRestart(s, preset, remember = false); showPicture = false }
+                    if (panelMode && !PadGlyphs.touch) {
+                        // One row, so the list gets the room (on a phone the panel is short).
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PanelBtn("Cancel", "B", false, Modifier.weight(1f)) { cancelPicture() }
+                            PanelBtn("Later", "Y", false, Modifier.weight(1f), enabled = pictureChanged) { showPicture = false }
+                            PanelBtn("Apply & restart", "⊕", true, Modifier.weight(1.6f), enabled = pictureChanged) { apply() }
+                        }
+                        Box(Modifier.fillMaxWidth().padding(top = 5.dp), contentAlignment = Alignment.Center) {
+                            HintText(pictureHint(picTabs, picShown, "A"), fontSize = 11.sp, color = LocalWii.current.textDim, lineHeight = 16.sp)
+                        }
+                    } else Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PanelBtn("Cancel", null, false, Modifier.weight(1f)) { cancelPicture() }
+                        PanelBtn("Later", null, false, Modifier.weight(1f), enabled = pictureChanged) { showPicture = false }
+                        PanelBtn("Apply & restart", null, true, Modifier.weight(1.6f), enabled = pictureChanged) { apply() }
+                    }
+                } else if (mode == Mode.VIEW && showAchievements && achievements != null) {
+                    // Achievements: its own row like Picture and Saves. Touch only: no controller buttons or icons.
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AchFilter.entries.forEach { f ->
+                            PanelBtn(f.label, null, achFilter == f, Modifier.weight(if (f == AchFilter.ALL) 0.85f else 1.2f)) { achFilter = f }
+                        }
+                        PanelBtn("Back", null, false, Modifier.weight(1f)) { showAchievements = false }
+                    }
+                } else if (mode == Mode.CHANGE) {
+                    val cand = changeCandidate ?: preset
+                    val canUse = cand.id != preset.id || !s.applied
+                    val use = { restartAction = { mode = Mode.VIEW; changeCandidate = null; applyAndRestart(s, cand, remember = true) } }
+                    if (panelMode && !PadGlyphs.touch) {
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PanelBtn("Use this layout", "A", true, Modifier.weight(1.25f), enabled = canUse) { use() }
+                            PanelBtn("Cancel", "B", false, Modifier.weight(1f)) { mode = Mode.VIEW; changeCandidate = null }
+                        }
+                        Box(Modifier.fillMaxWidth().padding(top = 5.dp), contentAlignment = Alignment.Center) {
+                            HintText("✚ Choose   Ⓐ Use   Ⓑ Back to the menu", fontSize = 11.sp, color = LocalWii.current.textDim, lineHeight = 16.sp)
+                        }
+                    } else Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PanelBtn("Cancel", null, false, Modifier.weight(1f)) { mode = Mode.VIEW; changeCandidate = null }
+                        PanelBtn("Use this layout", null, true, Modifier.weight(1.6f), enabled = canUse) { use() }
+                    }
                 } else if (mode == Mode.VIEW) {
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PanelBtn("Change preset", null, true, Modifier.weight(1f)) { showBrightness = false; mode = Mode.CHANGE }
-                        PanelBtn("✎ Edit preset", null, false, Modifier.weight(1f)) { showBrightness = false; mode = Mode.EDIT }
+                    // The same actions on the Thor and on one screen: change or edit the controls, restart, quit.
+                    // One screen: each shows its own controller button, so they sit in two rows to keep every label whole.
+                    val change: @Composable (Modifier) -> Unit = { m -> PanelBtn("Change", if (panelMode && !PadGlyphs.touch) "X" else null, true, m.focusRequester(changeFocus)) { showBrightness = false; changeCandidate = preset; mode = Mode.CHANGE } }
+                    val edit: @Composable (Modifier) -> Unit = { m -> PanelBtn("✎ Edit", null, false, m) { showBrightness = false; mode = Mode.EDIT } }
+                    val restart: @Composable (Modifier) -> Unit = { m ->
+                        PanelBtn("Restart", if (panelMode && !PadGlyphs.touch) "⊖" else null, false, m) {
+                            showBrightness = false; plainRestart = true
+                            restartAction = { applyAndRestart(s, preset, remember = false) }
+                        }
+                    }
+                    val quit: @Composable (Modifier) -> Unit = { m ->
+                        PanelBtn("Quit game", if (panelMode && !PadGlyphs.touch) "Y" else null, false, m, warn = true) {
+                            showBrightness = false
+                            if (prefs.skipExitWarning) closingGame { backToMainMenu() } else { exitDontAsk = false; confirmExit = true }
+                        }
+                    }
+                    // With touch controls there are no controller buttons to show, so one row is enough.
+                    if (panelMode && !PadGlyphs.touch) {
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            change(Modifier.weight(1f)); edit(Modifier.weight(0.85f))
+                        }
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            restart(Modifier.weight(1f)); quit(Modifier.weight(1.1f))
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                        ) {
+                            KeyIcon("B", size = 16.dp)
+                            Text("or", fontSize = 11.sp, color = LocalWii.current.textDim)
+                            KeyIcon("⊕", size = 16.dp)
+                            Text("back to the game", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = LocalWii.current.textDim)
+                        }
+                    } else Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        change(Modifier.weight(0.95f)); edit(Modifier.weight(1f)); restart(Modifier.weight(1f)); quit(Modifier.weight(1.15f))
                     }
                 }
             }
@@ -757,45 +1258,144 @@ open class NowPlayingActivity : ComponentActivity() {
                     showBrightness = false
                 }
                 BrightnessPanel(
-                    value = brightness,
-                    onChange = { brightness = it; brightnessChosen = true; prefs.bottomBrightness = it },
+                    percent = if (matchTop) Brightness.percentOf(topNow) else ownPercent,
+                    matched = matchTop,
+                    topPercent = Brightness.percentOf(topNow),
+                    topAuto = topAutoNow,
+                    onChange = { matchTop = false; ownPercent = it; prefs.bottomMatchTop = false; prefs.bottomPercent = it },
+                    onMatch = { on ->
+                        if (!on) { ownPercent = Brightness.percentOf(topNow); prefs.bottomPercent = ownPercent }
+                        matchTop = on; prefs.bottomMatchTop = on
+                    },
                     autoDim = autoDim,
-                    onAutoDim = { autoDim = it },
+                    autoDimSummary = BottomScreen.summary(screenMode, (delayMs / 1000).toInt(), dimStrength, padOnScreen),
+                    offChoice = if (prefs.autoDimRemember && gid != null) autoDimAlways else null,
+                    onAutoDim = { on ->
+                        autoDim = on
+                        if (on && autoDimAlways) { autoDimAlways = false; prefs.setAutoDimOffFor(gid, false) }
+                    },
+                    onOffChoice = { always -> autoDimAlways = always; prefs.setAutoDimOffFor(gid, always) },
                     onScreenOff = { showBrightness = false; screenOff = true },
                     onDismiss = { showBrightness = false },
                 )
             }
 
-            // Picture: ▭ Screen (GameCube; the sides change right away, shape / 16:9 fill need a restart)
-            // and ✦ Look (needs a restart). Touch only here: in game the Thor's buttons belong to Dolphin.
-            if (showPicture && (screenChoice != null || gameLook != null)) {
-                val sc = screenChoice
-                val needsRestart = (runningScreen != null && sc != null && (sc.shape != runningScreen.shape ||
-                    (sc.shape == io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE && sc.fill != runningScreen.fill))) ||
-                    (gameLook != null && gameLook != runningLook)
-                PicturePanel(
-                    s.info.title, pictureTab, { pictureTab = it },
-                    sc, screenGid, prefs.gcUseHack, sideColour, { ch -> screenChoice = ch; screenGid?.let { prefs.setScreenFor(it, ch) } },
-                    gameLook, { l -> gameLook = l; lookGid?.let { prefs.setLookFor(it, l) } },
-                    onCancel = {
-                        pictureBefore?.let { (bs, bl) ->
-                            if (bs != null) { screenChoice = bs; screenGid?.let { prefs.setScreenFor(it, bs) } }
-                            if (bl != null) { gameLook = bl; lookGid?.let { prefs.setLookFor(it, bl) } }
-                        }
-                        showPicture = false
-                    },
-                    onDone = {
-                        showPicture = false
-                        if (needsRestart) restartAction = { applyAndRestart(s, preset, remember = false) }
-                    },
-                    doneLabel = if (needsRestart) "Restart game" else "Done",
-                    note = if (needsRestart) "Dolphin applies this when the game starts." else null,
-                    compact = true,
-                )
-            }
-
             // In-window dialogs (no separate dialog window, so Dolphin keeps gamepad focus).
-            if (confirmExit) ExitDialog(onDismiss = { confirmExit = false }) { dontAsk ->
+            // One screen: a button for every action, so nobody has to steer the focus with a stick.
+            // The map needs room: the panel widens while it shows (not with touch controls, which show a card instead).
+            if (panelMode) SideEffect { setPanelWide(!PadGlyphs.touch) }
+            if (panelMode) SideEffect {
+                val quit = { showBrightness = false; if (prefs.skipExitWarning) closingGame { backToMainMenu() } else { exitDontAsk = false; confirmExit = true } }
+                val restart = { showBrightness = false; plainRestart = true; restartAction = { applyAndRestart(s, preset, remember = false) } }
+                val pending = restartAction
+                panelKeys = when {
+                    resumeFailed != null -> mapOf(
+                        KeyEvent.KEYCODE_BUTTON_A to { resumeAction() },
+                        KeyEvent.KEYCODE_BUTTON_B to { io.github.hiramrg.delphis.platform.ResumeNotice.failed.value = null },
+                    )
+                    // Every pop-up answers A (its blue button) and B (the other one), like its icons say.
+                    padJoined != null -> mapOf(
+                        KeyEvent.KEYCODE_BUTTON_A to { padJoined = null; closingGame { applyAndRestart(s, preset, remember = false) } },
+                        KeyEvent.KEYCODE_BUTTON_B to { padJoined = null },
+                    )
+                    GameWatch.unexpectedStop.value && busy == null && helperPrompt == null -> mapOf(
+                        KeyEvent.KEYCODE_BUTTON_A to { GameWatch.unexpectedStop.value = false; applyAndRestart(s, preset, remember = false) },
+                        KeyEvent.KEYCODE_BUTTON_B to { GameWatch.unexpectedStop.value = false; backToMainMenu() },
+                    )
+                    helperPrompt != null -> mapOf(
+                        KeyEvent.KEYCODE_BUTTON_A to { helperPrompt = null; DolphinExitService.openSettings(this@NowPlayingActivity) },
+                        KeyEvent.KEYCODE_BUTTON_B to { helperPrompt = null },
+                    )
+                    confirmExit -> mapOf(
+                        KeyEvent.KEYCODE_BUTTON_A to { confirmExit = false; if (exitDontAsk) prefs.skipExitWarning = true; closingGame { backToMainMenu() } },
+                        KeyEvent.KEYCODE_BUTTON_B to { confirmExit = false },
+                        KeyEvent.KEYCODE_BUTTON_X to { exitDontAsk = !exitDontAsk },
+                    )
+                    pending != null -> mapOf(
+                        KeyEvent.KEYCODE_BUTTON_A to { restartAction = null; pending() },
+                        KeyEvent.KEYCODE_BUTTON_B to { restartAction = null },
+                    )
+                    // A save's pop-up, its delete check or the naming keyboard: the flow answers every button it uses.
+                    saveFlow.open && showSaves -> saveFlow.keyCodes.associateWith { code -> { saveFlow.key(code); Unit } }
+                    showSaves && gid != null && mode == Mode.VIEW -> mapOf(
+                        // Saves tab: the D-pad moves through the list, A opens the save's pop-up, X saves now, B back to Controls.
+                        KeyEvent.KEYCODE_DPAD_UP to { saveCursor = (saveCursor - 1).coerceAtLeast(0) },
+                        KeyEvent.KEYCODE_DPAD_DOWN to { saveCursor = (saveCursor + 1).coerceAtMost((gameSaves.size - 1).coerceAtLeast(0)) },
+                        KeyEvent.KEYCODE_BUTTON_A to {
+                            if (helperDown) DolphinExitService.openSettings(this@NowPlayingActivity)
+                            else if (!savesBusy) gameSaves.getOrNull(saveCursor)?.let { saveFlow.show(it) }
+                        },
+                        KeyEvent.KEYCODE_BUTTON_X to { if (!helperDown) saveNow() },
+                        KeyEvent.KEYCODE_BUTTON_B to { showSaves = false },
+                        KeyEvent.KEYCODE_BUTTON_START to { resumeGame() },
+                    )
+                    showPicture && mode == Mode.VIEW -> {
+                        // Picture tab: L1 / R1 still switch the big tabs (handled below), L2 / R2 Screen / Look /
+                        // Sharpness, the D-pad moves the glow (two columns), bottom = pick, Menu = Apply & restart,
+                        // right = Cancel, left = Later, top = 4:3 / 16:9 on the Screen tab.
+                        fun move(d: Int) {
+                            when (picShown) {
+                                1 -> (lookCursor ?: gameLook)?.let { l -> lookCursor = lookStep(l, d) }
+                                2 -> (resCursor ?: gameRes)?.let { r -> resCursor = io.github.hiramrg.delphis.core.Resolution.step(r, d) }
+                                else -> screenChoice?.let { c -> val n = screenStep(c, d); screenChoice = n; screenGid?.let { prefs.setScreenFor(it, n) } }
+                            }
+                        }
+                        fun pick() {
+                            when (picShown) {
+                                1 -> lookCursor?.let { n -> gameLook = n; lookGid?.let { prefs.setLookFor(it, n) } }
+                                2 -> resCursor?.let { n -> gameRes = n; gid?.let { prefs.setResolutionFor(it, n) } }
+                            }
+                        }
+                        mapOf(
+                            KeyEvent.KEYCODE_BUTTON_L2 to { picTabs.getOrNull(picTabs.indexOf(picShown) - 1)?.let { pictureTab = it } },
+                            KeyEvent.KEYCODE_BUTTON_R2 to { picTabs.getOrNull(picTabs.indexOf(picShown) + 1)?.let { pictureTab = it } },
+                            KeyEvent.KEYCODE_DPAD_LEFT to { move(-1) },
+                            KeyEvent.KEYCODE_DPAD_RIGHT to { move(1) },
+                            KeyEvent.KEYCODE_DPAD_UP to { move(-pictureCols) },
+                            KeyEvent.KEYCODE_DPAD_DOWN to { move(pictureCols) },
+                            KeyEvent.KEYCODE_BUTTON_A to { pick() },
+                            KeyEvent.KEYCODE_BUTTON_START to { if (pictureChanged) { applyAndRestart(s, preset, remember = false); showPicture = false } else resumeGame() },
+                            KeyEvent.KEYCODE_BUTTON_B to { cancelPicture() },
+                            KeyEvent.KEYCODE_BUTTON_Y to { if (pictureChanged) showPicture = false },
+                            KeyEvent.KEYCODE_BUTTON_X to {
+                                if (picShown == 0) screenChoice?.let { c ->
+                                    val n = c.copy(shape = if (c.shape == io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE) io.github.hiramrg.delphis.core.GameScreen.Shape.STANDARD else io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE)
+                                    screenChoice = n; screenGid?.let { prefs.setScreenFor(it, n) }
+                                }
+                            },
+                        )
+                    }
+                    mode == Mode.CHANGE -> {
+                        // Change controls: the D-pad moves through the list, bottom = use it, right = back.
+                        val order = changeGroups.ordered
+                        fun step(d: Int) {
+                            if (order.isEmpty()) return
+                            val i = order.indexOfFirst { it.id == (changeCandidate ?: preset).id }
+                            changeCandidate = order[(if (i < 0) 0 else i + d).coerceIn(0, order.lastIndex)]
+                        }
+                        val cand = changeCandidate ?: preset
+                        mapOf(
+                            KeyEvent.KEYCODE_DPAD_UP to { step(-1) },
+                            KeyEvent.KEYCODE_DPAD_DOWN to { step(1) },
+                            KeyEvent.KEYCODE_BUTTON_A to { if (cand.id != preset.id || !s.applied) restartAction = { mode = Mode.VIEW; changeCandidate = null; applyAndRestart(s, cand, remember = true) } },
+                            KeyEvent.KEYCODE_BUTTON_B to { mode = Mode.VIEW; changeCandidate = null },
+                        )
+                    }
+                    mode != Mode.VIEW || showBrightness -> emptyMap()
+                    else -> mapOf(
+                        // A presses the highlighted button (Resume when the menu opens); B and Start go back to the game.
+                        KeyEvent.KEYCODE_BUTTON_A to { if (!pressFocused()) resumeGame() },
+                        KeyEvent.KEYCODE_BUTTON_B to { resumeGame() },
+                        KeyEvent.KEYCODE_BUTTON_START to { resumeGame() },
+                        KeyEvent.KEYCODE_BUTTON_X to { showBrightness = false; changeCandidate = preset; mode = Mode.CHANGE },
+                        KeyEvent.KEYCODE_BUTTON_L2 to { if (!showAchievements) controlsToggle++ },
+                        KeyEvent.KEYCODE_BUTTON_R2 to { if (!showAchievements) controlsToggle++ },
+                        KeyEvent.KEYCODE_BUTTON_Y to quit,
+                        KeyEvent.KEYCODE_BUTTON_SELECT to restart,
+                    )
+                }
+            }
+            if (confirmExit) ExitDialog(exitDontAsk, { exitDontAsk = it }, onDismiss = { confirmExit = false }) { dontAsk ->
                 confirmExit = false
                 if (dontAsk) prefs.skipExitWarning = true
                 closingGame { backToMainMenu() }
@@ -803,18 +1403,51 @@ open class NowPlayingActivity : ComponentActivity() {
             restartAction?.let { action ->
                 OverlayDialog(
                     title = "Restart the game?",
-                    body = "Dolphin only reads controls when a game starts, so Delphis will close and relaunch the game with your new controls. " +
+                    body = (if (plainRestart) "Delphis will close the game and start it again. "
+                        else "Dolphin only reads controls when a game starts, so Delphis will close and relaunch the game with your new controls. ") +
                         if (autosaveOn()) "Your progress is autosaved first and the game continues from there." else "Any unsaved progress will be lost.",
-                    confirm = "Save & restart", dismiss = "Cancel",
-                    onDismiss = { restartAction = null },
-                    onConfirm = { restartAction = null; closingGame(action) },
+                    confirm = if (plainRestart) "Restart" else "Save & restart", dismiss = "Cancel",
+                    onDismiss = { restartAction = null; plainRestart = false },
+                    onConfirm = { restartAction = null; plainRestart = false; closingGame(action) },
+                )
+            }
+            if (saveFlow.open && showSaves) OverlayPanel({ saveFlow.back() }) {
+                SaveFlowPanel(saveFlow, keys = panelMode && !PadGlyphs.touch, loadLabel = "Load", modifier = Modifier.widthIn(max = 480.dp))
+            }
+            resumeFailed?.let { f ->
+                val whenText = io.github.hiramrg.delphis.platform.ResumeNotice.whenText(this@NowPlayingActivity, f.savedAt)
+                val dolphinTip = "Or load it yourself: Dolphin's menu → Quick Load."
+                if (!helperUp) OverlayDialog(
+                    title = "Your autosave wasn't loaded", body = "",
+                    confirm = "Open Accessibility", dismiss = "Not now",
+                    onDismiss = { io.github.hiramrg.delphis.platform.ResumeNotice.failed.value = null },
+                    onConfirm = { resumeAction() },
+                    top = { HelperStoppedInfo("which is what loads your autosave (from $whenText)", dolphinTip) },
+                ) else OverlayDialog(
+                    title = if (f.retried) "Your autosave still wasn't loaded" else "Your autosave wasn't loaded",
+                    body = when {
+                        f.retried -> "Delphis couldn't press Quick Load. Try again, or load it from Dolphin's menu → Quick Load. Your autosave from $whenText is still here."
+                        f.helperOff -> "Your autosave from $whenText is still here: load it to continue where you left off."
+                        else -> "The game started from its own save instead. Your autosave from $whenText is still here: load it to continue where you left off."
+                    },
+                    confirm = if (f.retried) "Try again" else "Load it", dismiss = "Not now",
+                    onDismiss = { io.github.hiramrg.delphis.platform.ResumeNotice.failed.value = null },
+                    onConfirm = { resumeAction() },
+                    top = { if (f.helperOff) HelperBackLine() },
                 )
             }
             // One screen: a controller connected mid-game. Dolphin only picks controllers up when a game starts.
             padJoined?.let { name ->
+                // Which player it becomes on this device: on a phone / tablet it takes over from the touch controls.
+                val joinedAs = remember(name) {
+                    val pads = io.github.hiramrg.delphis.platform.Pads.detect(prefs)
+                    io.github.hiramrg.delphis.core.Players.assign(pads, prefs.playerSetup(s.key)).indexOfFirst { it.name == name }.takeIf { it >= 0 }?.plus(1) ?: 1
+                }
+                val replacesTouch = panelMode && joinedAs == 1
                 OverlayDialog(
-                    title = "$name connected",
-                    body = "Dolphin only picks up controllers when a game starts, so restart the game to play with it (the touch buttons go away then). " +
+                    title = "$name · Player $joinedAs",
+                    body = "Dolphin only picks up controllers when a game starts, so restart the game to play with it" +
+                        (if (replacesTouch) " (the touch controls go away then). " else " as Player $joinedAs. ") +
                         if (autosaveOn()) "Your progress is autosaved first and the game continues from there." else "Any unsaved progress will be lost.",
                     confirm = "Restart game", dismiss = "Later",
                     onDismiss = { padJoined = null },
@@ -865,29 +1498,88 @@ open class NowPlayingActivity : ComponentActivity() {
 
     }
 
-    /** The panel under the brightness pill: normal brightness, Auto-dim for this session, Turn screen off. */
+    /** The game's cover, small, beside its name in the menu header (platform colour while it loads or if it has none). */
+    @Composable
+    private fun GameThumb(gameId: String?, platform: io.github.hiramrg.delphis.core.Platform) {
+        val cover by produceState<android.graphics.Bitmap?>(null, gameId) {
+            value = gameId?.let { io.github.hiramrg.delphis.platform.CoverArt(this@NowPlayingActivity).load(it) }
+        }
+        val shape = RoundedCornerShape(6.dp)
+        Box(
+            Modifier.size(width = 34.dp, height = 46.dp).clip(shape)
+                .background(if (platform == io.github.hiramrg.delphis.core.Platform.GAMECUBE) Color(0xFF3B2F66) else Color(0xFF2B3F9E)),
+        ) {
+            cover?.let { androidx.compose.foundation.Image(it.asImageBitmap(), null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+        }
+    }
+
+    /**
+     * The panel under the brightness pill: Match the top screen, the brightness slider (Android's curve, so the
+     * number means what it means on the top screen's slider; a TOP mark when it isn't matched), Auto-dim
+     * (with "This time" / "Always for this game" when it's off) and Turn screen off.
+     */
     @Composable
     private fun BrightnessPanel(
-        value: Int, onChange: (Int) -> Unit, autoDim: Boolean, onAutoDim: (Boolean) -> Unit,
+        percent: Int, matched: Boolean, topPercent: Int, topAuto: Boolean,
+        onChange: (Int) -> Unit, onMatch: (Boolean) -> Unit,
+        autoDim: Boolean, autoDimSummary: String, offChoice: Boolean?, onAutoDim: (Boolean) -> Unit, onOffChoice: (Boolean) -> Unit,
         onScreenOff: () -> Unit, onDismiss: () -> Unit,
     ) {
         val c = LocalWii.current
+        val blue = Color(0xFF5BC8F0)
         Box(Modifier.fillMaxSize().clickable(onClick = onDismiss)) {
             PopupPanel(
                 "Bottom screen", "Brightness",
                 Modifier.align(Alignment.TopEnd).padding(top = 74.dp, end = 10.dp).width(280.dp).clickable(enabled = false) {},
-                corner = { Text("$value", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Glow.Yellow) },
+                corner = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("$percent", fontSize = 20.sp, lineHeight = 22.sp, fontWeight = FontWeight.ExtraBold, color = if (matched) blue else Glow.Yellow)
+                        Text(if (matched) "SAME AS TOP" else "TOP IS $topPercent", fontSize = 8.5.sp, lineHeight = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp, color = c.textDim)
+                    }
+                },
             ) {
-                Slider(
-                    value = value.toFloat(), onValueChange = { onChange(it.toInt()) }, valueRange = 0f..100f,
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = c.accent, inactiveTrackColor = c.cardBorder),
+                SettingRow(
+                    "Match the top screen",
+                    when { !matched -> "Off: your own level"; topAuto -> "Top uses auto-brightness: its last set level"; else -> "Follows it when you change it" },
+                    onClick = { onMatch(!matched) },
+                ) { ThemedToggle(matched) }
+                if (!matched) TopMark(topPercent / 100f, blue)
+                PadSlider(
+                    value = percent.toFloat(), onValueChange = { onChange(it.roundToInt()) }, valueRange = 0f..100f, step = 5f,
+                    thumbColor = Color.White,
                 )
-                SettingRow("Auto-dim", "Just for this game session", onClick = { onAutoDim(!autoDim) }) { ThemedToggle(autoDim) }
+                SettingRow("Auto-dim", if (autoDim) autoDimSummary else if (offChoice == true) "Off for this game" else "Off this time", onClick = { onAutoDim(!autoDim) }) { ThemedToggle(autoDim) }
+                if (!autoDim && offChoice != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        WiiChip("This time", selected = !offChoice, onClick = { onOffChoice(false) })
+                        WiiChip("Always for this game", selected = offChoice, onClick = { onOffChoice(true) })
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     PanelBtn("Turn screen off", null, false, onClick = onScreenOff)
                 }
                 Text("Tap anywhere to turn it back on", fontSize = 11.sp, color = c.textDim, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
             }
+        }
+    }
+
+    /** "TOP" over the slider, where the top screen's level is (the slider track starts and ends ~16 dp in). */
+    @Composable
+    private fun TopMark(fraction: Float, color: Color) {
+        androidx.compose.ui.layout.Layout(
+            content = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("TOP", fontSize = 8.sp, lineHeight = 9.sp, fontWeight = FontWeight.Black, color = color)
+                    Box(Modifier.width(2.dp).height(7.dp).background(color, RoundedCornerShape(1.dp)))
+                }
+            },
+            modifier = Modifier.fillMaxWidth().padding(bottom = 0.dp),
+        ) { ms, cons ->
+            val p = ms.first().measure(cons.copy(minWidth = 0))
+            val inset = 16.dp.roundToPx()
+            val w = cons.maxWidth
+            val x = (inset + (w - 2 * inset) * fraction.coerceIn(0f, 1f) - p.width / 2f).roundToInt().coerceIn(0, (w - p.width).coerceAtLeast(0))
+            layout(w, p.height) { p.place(x, 0) }
         }
     }
 
@@ -909,16 +1601,18 @@ open class NowPlayingActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ExitDialog(onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit) {
-        var dontAsk by remember { mutableStateOf(false) }
+    private fun ExitDialog(dontAsk: Boolean, onDontAsk: (Boolean) -> Unit, onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit) {
         OverlayDialog(
             title = "Back to main menu?",
-            body = "This will close the game and Dolphin. " +
-                if (autosaveOn()) "Your progress is autosaved, and the game continues from there next time you start it from Delphis." else "Any unsaved progress will be lost.",
+            body = "Closes the game. " +
+                if (autosaveOn()) "Your progress is autosaved and continues from there next time you start it from Delphis." else "Any unsaved progress will be lost.",
             confirm = "Close game", dismiss = "Keep playing",
             onDismiss = onDismiss, onConfirm = { onConfirm(dontAsk) },
         ) {
-            DontAskRow("Don't show this again", dontAsk) { dontAsk = it }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DontAskRow("Don't show this again", dontAsk, onDontAsk)
+                if (panelMode) KeyIcon("X")
+            }
         }
     }
 
@@ -927,51 +1621,90 @@ open class NowPlayingActivity : ComponentActivity() {
     private fun OverlayDialog(
         title: String, body: String, confirm: String, dismiss: String,
         onDismiss: () -> Unit, onConfirm: () -> Unit, onOutside: () -> Unit = onDismiss, extra: @Composable () -> Unit = {},
+        top: @Composable () -> Unit = {},
     ) {
         OverlayPanel(onOutside) {
             PopupPanel(
                 listOfNotNull("In game", GameWatch.session?.info?.title).joinToString(" · "), title, Modifier.widthIn(max = 420.dp),
                 buttons = {
-                    PanelBtn(dismiss, null, false, onClick = onDismiss)
-                    PanelBtn(confirm, null, true, onClick = onConfirm)
+                    PanelBtn(dismiss, if (panelMode) "B" else null, false, onClick = onDismiss)
+                    PanelBtn(confirm, if (panelMode) "A" else null, true, onClick = onConfirm)
                 },
             ) {
-                Text(body, fontSize = 12.5.sp, lineHeight = 16.sp, color = LocalWii.current.textDim)
+                top()
+                if (body.isNotBlank()) Text(body, fontSize = 12.5.sp, lineHeight = 16.sp, color = LocalWii.current.textDim)
                 extra()
             }
         }
     }
 
-    /** Pick another preset (built-in or your edited one), preview it, then apply with a restart. */
+    /**
+     * Change controls, in the same box as the menu: the game's layouts on the left (the D-pad moves the ring),
+     * the highlighted one drawn on the right. The buttons under it are the menu's own (Use this layout / Cancel).
+     */
     @Composable
-    private fun ColumnScope.LayoutSwitcher(s: GameSession, current: Preset, onCancel: () -> Unit, onApply: (Preset) -> Unit) {
-        val suggestion = remember(s.key) { GameDatabase.suggest(s.info) }
-        val groups = remember(s.key) {
-            io.github.hiramrg.delphis.ui.PresetGroups(store.withEdits(s.key, suggestion.choices), store.withEdits(s.key, suggestion.alternatives), store.mine(s.key))
-        }
-        var candidate by remember { mutableStateOf(current) }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val wide = maxWidth > maxHeight * 1.05f
-            val list: @Composable (Modifier) -> Unit = { m ->
-                PresetChooser(groups, selected = current, focused = candidate, gameTitle = s.info.title, isEdited = { store.isEdited(it.id) }, modifier = m) { candidate = it }
-            }
-            val preview: @Composable (Modifier) -> Unit = { m ->
-                Column(m) {
-                    ControlsOverview(candidate, Modifier.weight(1f).fillMaxWidth())
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Spacer(Modifier.weight(1f))
-                        OutlinedButton(onClick = onCancel) { Text("Cancel") }
-                        PrimaryGlowButton("Use this preset", Icons.Filled.Check, onClick = { onApply(candidate) }, enabled = candidate.id != current.id || !s.applied, fontSize = 14.sp)
+    private fun ColumnScope.LayoutSwitcher(s: GameSession, groups: PresetGroups, candidate: Preset, current: Preset, multiplayer: Boolean, onCandidate: (Preset) -> Unit) {
+        val c = LocalWii.current
+        WiiCard(Modifier.weight(1f).fillMaxWidth(), radius = 18.dp, padding = 10.dp) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Change controls", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = c.text, modifier = Modifier.weight(1f), maxLines = 1)
+                    if (multiplayer) Text("Gyro and trackpad layouts are hidden with 2+ players", fontSize = 10.5.sp, color = c.textDim, maxLines = 2, textAlign = TextAlign.End, modifier = Modifier.weight(1.4f))
+                }
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    val wide = maxWidth > maxHeight * 1.05f
+                    val list: @Composable (Modifier) -> Unit = { m -> LayoutList(groups, candidate, current, s.info.title, m, onCandidate) }
+                    val preview: @Composable (Modifier) -> Unit = { m ->
+                        Column(m.clip(RoundedCornerShape(12.dp)).background(if (c.dark) Color(0xFF1F2329) else c.bar).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            CapsLabel("Preview · " + candidate.name)
+                            // The list of controls: the drawing's labels don't fit beside the layout list.
+                            ControlsList(candidate, Modifier.weight(1f).fillMaxWidth(), columns = 1)
+                        }
+                    }
+                    if (wide) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        list(Modifier.weight(0.4f).fillMaxHeight())
+                        preview(Modifier.weight(0.6f).fillMaxHeight())
+                    } else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        preview(Modifier.weight(0.55f).fillMaxWidth())
+                        list(Modifier.weight(0.45f).fillMaxWidth())
                     }
                 }
             }
-            if (wide) Row(Modifier.fillMaxSize()) {
-                list(Modifier.weight(0.42f).fillMaxHeight())
-                Spacer(Modifier.width(8.dp))
-                preview(Modifier.weight(0.58f).fillMaxHeight())
-            } else Column(Modifier.fillMaxSize()) {
-                preview(Modifier.weight(0.55f).fillMaxWidth())
-                list(Modifier.weight(0.45f).fillMaxWidth())
+        }
+    }
+
+    /** The game's layouts as short rows: section names, the layout's name (two lines at most), "In use" on the current one. */
+    @Composable
+    private fun LayoutList(groups: PresetGroups, candidate: Preset, current: Preset, title: String, modifier: Modifier, onPick: (Preset) -> Unit) {
+        val c = LocalWii.current
+        val state = androidx.compose.foundation.lazy.rememberLazyListState()
+        val rows = remember(groups) {
+            groups.sections.flatMap { (key, t, list) -> listOf<Any>(when (key) { "suggested" -> "Suggested"; else -> t ?: "Suggested" }) + list }
+        }
+        LaunchedEffect(candidate.id) {
+            val i = rows.indexOfFirst { it is Preset && it.id == candidate.id }
+            if (i >= 0) runCatching { state.animateScrollToItem((i - 1).coerceAtLeast(0)) }
+        }
+        androidx.compose.foundation.lazy.LazyColumn(modifier, state = state, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            items(rows.size) { i ->
+                when (val it = rows[i]) {
+                    is String -> CapsLabel(it, Modifier.padding(top = if (i == 0) 0.dp else 4.dp))
+                    is Preset -> {
+                        val shape = RoundedCornerShape(10.dp)
+                        val ring = it.id == candidate.id
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(shape).background(if (c.dark) Color(0xFF2E343C) else c.card)
+                                .border(2.dp, if (ring) c.accent else c.cardBorder, shape).clickable { onPick(it) }.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(it.name, fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.ExtraBold, color = c.text, maxLines = 2, modifier = Modifier.weight(1f), onTextLayout = { r -> TextFit.check(it.name, r) })
+                            if (it.id == current.id) Text(
+                                "In use", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF7FE0A0), maxLines = 1, softWrap = false,
+                                modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(Color(0xFF1F3B2A)).padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

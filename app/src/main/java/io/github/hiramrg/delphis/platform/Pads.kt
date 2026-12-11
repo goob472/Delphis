@@ -23,11 +23,14 @@ object Pads {
      * the controller check / settings named.
      */
     fun detect(prefs: Prefs): List<Pad> {
-        val thorNames = setOfNotNull(prefs.deviceName, prefs.calibratedDeviceName)
+        val one = runCatching { DeviceInfo.oneScreen(prefs.context) }.getOrDefault(false)
+        // One screen (phone, tablet, one-screen handheld): only a handheld's own controls are built in, never a
+        // controller that went through the check. On the Thor: its internal pad, or the one the check named.
+        val thorNames = if (one) emptySet() else setOfNotNull(prefs.deviceName, prefs.calibratedDeviceName)
         val qualifiers = DeviceInfo.dolphinQualifiersById()
         val pads = DeviceInfo.gamepads().groupBy { it.descriptor ?: "id${it.id}" }.map { (key, devs) ->
             val d = devs.first()
-            val builtIn = d.name in thorNames || (thorNames.isEmpty() && !d.isExternal)
+            val builtIn = if (one) !d.isExternal && DeviceInfo.looksLikeHandheldPad(d) else d.name in thorNames || (thorNames.isEmpty() && !d.isExternal)
             Triple(key, d, builtIn) to devs.mapNotNull { qualifiers[it.id] }
         }
         val names = pads.groupingBy { it.first.second.name }.eachCount()
@@ -36,19 +39,27 @@ object Pads {
             val quals = if (builtIn) DeviceInfo.dolphinQualifiers(listOf(d.name))
             // A controller whose name is unique also gets ids 0-4, in case Dolphin numbers it differently.
             else (exact + if (names[d.name] == 1) (0..4).map { "Android/$it/${d.name}" } else emptyList()).distinct()
-            Pad(key, d.name, quals, builtIn, if (builtIn) ButtonLabels.NINTENDO else ButtonLabels.forVendor(d.vendorId), if (builtIn) true else prefs.padByLabel(key))
+            Pad(
+                key, d.name, quals, builtIn, if (builtIn) ButtonLabels.NINTENDO else ButtonLabels.forVendor(d.vendorId), if (builtIn) true else prefs.padByLabel(key),
+                builtInName = if (one) DeviceInfo.deviceLabel() else "AYN Thor",
+            )
         }
     }
 
     /** Controller description for [pad]: the Thor keeps its calibration; others use Android's standard layout (buttons by position). */
     fun profileFor(pad: Pad?, prefs: Prefs): ControllerProfile = when {
         pad == null || pad.builtIn -> DeviceInfo.controllerProfile(prefs)
+        // One screen: the controller that went through the Controller check keeps what the check recorded.
+        pad.name == prefs.calibratedDeviceName && prefs.calibration.isNotEmpty() -> DeviceInfo.controllerProfile(prefs).copy(devices = pad.qualifiers)
         // Reports buttons by letter on a Nintendo layout: Button A is on the right, Button B at the bottom.
         pad.byLabel == true -> ControllerProfile(
             devices = pad.qualifiers,
             calibrated = ControllerProfile.NINTENDO_FACE_BUTTONS.map { (k, v) -> ControllerProfile.slotKey(k) to listOf(v) }.toMap(),
         )
         else -> ControllerProfile(devices = pad.qualifiers)
+    }.let { p ->
+        // Every player follows Settings: their own controller's motor, the device's, or none.
+        if (pad == null || pad.builtIn) p else p.copy(rumble = prefs.rumble, rumbleBuiltIn = false)
     }
 
     /** True when [players] means gyro / tilt / trackpad presets are off (several players, or the Thor sitting out). */
@@ -88,4 +99,36 @@ fun rememberPads(prefs: Prefs): List<Pad> {
         onDispose { im.unregisterInputDeviceListener(listener) }
     }
     return pads
+}
+
+/** The menu shortcut's buttons as the connected controller prints them. */
+/** What the quick save / load buttons are called on a controller: Select (View, Create, −) and L1 / R1 (LB / RB, L / R). */
+data class QuickNames(val select: String, val l1: String, val r1: String) {
+    val save get() = "$select + $l1"
+    val load get() = "$select + $r1"
+    companion object {
+        fun forVendor(vendorId: Int?): QuickNames = when (vendorId) {
+            0x045e -> QuickNames("View", "LB", "RB")
+            0x054c -> QuickNames("Create", "L1", "R1")
+            0x057e -> QuickNames("−", "L", "R")
+            else -> QuickNames("Select", "L1", "R1")
+        }
+        /** For the first external controller connected now (the Thor's own names otherwise). */
+        fun forConnected(): QuickNames = forVendor(DeviceInfo.gamepads().firstOrNull { it.isExternal }?.vendorId)
+    }
+}
+
+data class ShortcutNames(val home: String, val combo: String) {
+    companion object {
+        fun forVendor(vendorId: Int?): ShortcutNames = when (vendorId) {
+            // The combo reads as words ("− and +"), never "− + +".
+            null -> ShortcutNames("Home button", "Select and Start")
+            0x045e -> ShortcutNames("Xbox button", "View and Menu")
+            0x054c -> ShortcutNames("PS button", "Create and Options")
+            0x057e -> ShortcutNames("Home button", "− and +")
+            else -> ShortcutNames("Home button", "Select and Start")
+        }
+        /** For the first external controller connected now (the Thor's own names otherwise). */
+        fun forConnected(): ShortcutNames = forVendor(DeviceInfo.gamepads().firstOrNull { it.isExternal }?.vendorId)
+    }
 }

@@ -10,7 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import io.github.hiramrg.delphis.ui.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +34,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.semantics
 
 /*
  * The shared pieces every screen picks from (one look across the app):
@@ -128,12 +129,46 @@ fun ToggleRow(title: String, sub: String?, on: Boolean, onChange: (Boolean) -> U
     SettingRow(title, sub, onClick = { onChange(!on) }) { ThemedToggle(on) }
 }
 
+/**
+ * Tabs that always fit: one track, every tab the same width, the icon over a small name ([options]: value, icon,
+ * name). The in-game menu's Controls / Achievements / Picture / Saves.
+ */
+@Composable
+fun <T> IconTabs(options: List<Triple<T, String, String>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier, height: Dp = 40.dp, iconsWhenShort: Boolean = true) {
+    val c = LocalWii.current
+    val track = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(11.dp)
+    // Short screens (a phone, the Thor's bottom screen): icon beside the name, one line, so the tab's content
+    // keeps its room. Taller ones: icon over the name. Taller screens keep every tab the same width; the row
+    // grows with Android's text size instead of cutting the names. Side by side, a tab's width follows its name
+    // (icon + words), so a long name like "Achievements" fits next to short ones.
+    val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480
+    Row(
+        modifier.heightIn(min = if (short) 28.dp else height).height(IntrinsicSize.Min).clip(track).background(if (c.dark) Color(0xFF15181C) else c.bar).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        options.forEach { (v, icon, label) ->
+            val on = v == selected
+            val fg = if (on) c.onAccent else c.textDim
+            val cell = Modifier.weight(if (short) label.length + (if (iconsWhenShort) 5f else 2f) else 1f).fillMaxHeight().rememberFocus("tab-$label").focusRing(shape, width = 2.5.dp).clip(shape)
+                .background(if (on) c.accent else Color.Transparent).clickable { onSelect(v) }
+            if (short) Row(cell.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+                if (iconsWhenShort) Text(icon, fontSize = 13.sp, color = fg, maxLines = 1)
+                Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = fg, maxLines = 1)
+            } else Column(cell.padding(vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text(icon, fontSize = 14.sp, color = fg, maxLines = 1)
+                Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, color = fg, maxLines = 1)
+            }
+        }
+    }
+}
+
 /** Segmented switch ("4:3 | 16:9", "Thor | List", "Slow | Normal | Fast"). */
 @Composable
 fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier, height: Dp = 30.dp) {
     val c = LocalWii.current
     val shape = RoundedCornerShape(50)
-    Row(modifier.height(height).clip(shape).background(if (c.dark) Color(0xFF15181C) else c.bar).padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.heightIn(min = height).height(IntrinsicSize.Min).clip(shape).background(if (c.dark) Color(0xFF15181C) else c.bar).padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
         val group = options.joinToString("|") { it.second }
         options.forEach { (v, label) ->
             val on = v == selected
@@ -146,19 +181,25 @@ fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> 
     }
 }
 
-/** 40 dp button with its button icon: "Restore" + Ⓐ. [key] null = no icon. */
+/**
+ * Delphis' control sizes: L 48 dp (the main action: Play, Resume), M 40 dp (page chips, page buttons, the bar),
+ * S 34 dp (buttons inside a card). Every button is icon · words · button letter, in that order.
+ */
+object ControlSize { val L = 48.dp; val M = 40.dp; val S = 34.dp }
+
+/** A button with its button icon: "Restore" + Ⓐ. [key] null = no icon. M (40 dp), or S (34 dp) when [small]. */
 @Composable
-fun PanelBtn(label: String, key: String?, primary: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+fun PanelBtn(label: String, key: String?, primary: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, warn: Boolean = false, small: Boolean = false, onClick: () -> Unit) {
     val c = LocalWii.current
     val shape = ButtonShape
     Row(
-        modifier.height(40.dp).rememberFocus("btn-$label").focusRing(shape).channel(shape, primary)
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        modifier.heightIn(min = if (small) ControlSize.S else ControlSize.M).rememberFocus("btn-$label").focusRing(shape).channel(shape, primary)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = if (small) 12.dp else 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (small) 6.dp else 8.dp, Alignment.CenterHorizontally),
     ) {
-        val fg = channelText(primary, enabled)
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = fg, maxLines = 1, onTextLayout = { TextFit.check(label, it) })
-        if (key != null) KeyIcon(key, if (primary) fg.copy(alpha = 0.75f) else c.textDim)
+        val fg = if (warn && !primary) c.orange.copy(alpha = if (enabled) 1f else 0.4f) else channelText(primary, enabled)
+        Text(label, fontSize = if (small) 13.sp else 14.sp, fontWeight = FontWeight.ExtraBold, color = fg, maxLines = 1, onTextLayout = { TextFit.check(label, it) })
+        if (key != null) KeyIcon(key, if (primary) fg.copy(alpha = 0.75f) else c.textDim, if (small) 16.dp else 18.dp)
     }
 }
 
@@ -176,7 +217,7 @@ fun PopupPanel(
     val c = LocalWii.current
     val shape = RoundedCornerShape(20.dp)
     Column(
-        modifier.shadow(18.dp, shape).clip(shape).background(if (c.dark) Color(0xFF22272D) else c.card)
+        modifier.semantics { this[PopupLayer] = true }.shadow(18.dp, shape).clip(shape).background(if (c.dark) Color(0xFF22272D) else c.card)
             .border(2.dp, c.accent, shape).padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -204,7 +245,7 @@ fun ConfirmPanel(caps: String?, title: String, sub: String?, confirm: String, mo
 /** Dimmed backdrop + a centred pop-up panel, drawn inside the current window (no dialog window). */
 @Composable
 fun OverlayPanel(onOutside: () -> Unit, content: @Composable BoxScope.() -> Unit) {
-    Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(onClick = onOutside), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().semantics { this[PopupLayer] = true }.background(Color(0xB3000000)).clickable(onClick = onOutside), contentAlignment = Alignment.Center) {
         Box(Modifier.padding(16.dp).clickable(enabled = false) {}, content = content)
     }
 }
@@ -225,7 +266,7 @@ fun DontAskRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
 @Composable
 fun ConfirmDialog(caps: String?, title: String, sub: String?, confirm: String, cancel: String = "Cancel", onCancel: () -> Unit, onConfirm: () -> Unit) {
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onCancel, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+    ScaledDialog(onDismissRequest = onCancel, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         ConfirmPanel(
             caps, title, sub, confirm,
             androidx.compose.ui.Modifier.width(440.dp).then(
@@ -273,12 +314,15 @@ fun EmptyState(icon: String, title: String, sub: String, modifier: Modifier = Mo
  * [hints] uses the glyph form, e.g. "✚ Steps  Ⓐ Choose  Ⓑ Back".
  */
 @Composable
-fun AppBottomBar(hints: String?, modifier: Modifier = Modifier, leading: @Composable RowScope.() -> Unit = {}) {
+fun AppBottomBar(hints: String?, modifier: Modifier = Modifier, leading: @Composable RowScope.() -> Unit = {}, trailing: (@Composable RowScope.() -> Unit)? = null) {
     WiiBar(
         modifier = modifier,
         left = leading,
         right = {
-            if (hints != null) HintText(hints, Modifier.weight(1f, fill = false), fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.End)
+            // Things for this page on the right (the game page: Autosave, Remember), before the status icons.
+            trailing?.invoke(this)
+            // Button hints only with a controller (touch: every action is on screen).
+            if (hints != null && (!PadGlyphs.touch || !hasKeys(hints))) HintText(hints, Modifier.weight(1f, fill = false), fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.End)
             SystemStatusIcons(Modifier.padding(start = 10.dp))
         },
     )
@@ -359,7 +403,7 @@ private fun NoticeCard(n: Notices.Notice) {
     val icon = when (n.kind) { Notices.Kind.DONE -> "✓"; Notices.Kind.INFO -> "i"; Notices.Kind.PROBLEM -> "!" }
     val shape = RoundedCornerShape(18.dp)
     Row(
-        Modifier.widthIn(min = 300.dp, max = 460.dp).shadow(14.dp, shape).clip(shape).background(if (c.dark) Color(0xFF22272D) else c.card)
+        Modifier.widthIn(min = 300.dp, max = 460.dp).semantics { this[PopupLayer] = true }.shadow(14.dp, shape).clip(shape).background(if (c.dark) Color(0xFF22272D) else c.card)
             .border(2.dp, col, shape).clickable { Notices.dismiss() }.padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -417,14 +461,17 @@ fun HomeBarPill(label: String = "Home", onClick: () -> Unit) {
 /** A title on its own line: still when it fits, otherwise it scrolls slowly inside its margins with faded edges. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun ScrollingTitle(title: String, fontSize: androidx.compose.ui.unit.TextUnit = 15.5.sp) {
+fun ScrollingTitle(title: String, fontSize: androidx.compose.ui.unit.TextUnit = 15.5.sp, start: Boolean = false) {
     val c = LocalWii.current
     val style = androidx.compose.ui.text.TextStyle(fontSize = fontSize, fontWeight = FontWeight.ExtraBold, color = c.text)
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(horizontal = if (start) 0.dp else 4.dp).semantics { this[MarqueeText] = true },
+        contentAlignment = if (start) Alignment.CenterStart else Alignment.Center,
+    ) {
         val maxW = constraints.maxWidth
         val fits = remember(title, maxW) { measurer.measure(title, style, maxLines = 1).size.width <= maxW }
-        if (fits) Text(title, style = style, maxLines = 1, textAlign = TextAlign.Center)
+        if (fits) Text(title, style = style, maxLines = 1, textAlign = if (start) TextAlign.Start else TextAlign.Center)
         else Text(
             title, style = style, maxLines = 1, softWrap = false,
             modifier = Modifier.fillMaxWidth()
@@ -437,11 +484,46 @@ fun ScrollingTitle(title: String, fontSize: androidx.compose.ui.unit.TextUnit = 
                         blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
                     )
                 }
-                .basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1200, repeatDelayMillis = 1500, velocity = 36.dp),
+                .scrollingLine(initialDelayMillis = 1200, repeatDelayMillis = 1500, velocity = 36.dp),
         )
     }
 }
 
+
+/** A line too long for its space that scrolls slowly instead of being cut (the layout check reads it whole). */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+fun Modifier.scrollingLine(initialDelayMillis: Int = 1200, repeatDelayMillis: Int = 1500, velocity: Dp = 36.dp): Modifier =
+    this.semantics { this[MarqueeText] = true }.then(
+        if (io.github.hiramrg.delphis.platform.TestHooks.still) Modifier
+        else Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = initialDelayMillis, repeatDelayMillis = repeatDelayMillis, velocity = velocity),
+    )
+
+/** Words that wrap to [maxLines] when they fit, otherwise one line that scrolls slowly: never cut. */
+@Composable
+fun FitText(text: String, style: androidx.compose.ui.text.TextStyle, modifier: Modifier = Modifier, maxLines: Int = 2) =
+    FitText(androidx.compose.ui.text.AnnotatedString(text), style, modifier, maxLines)
+
+@Composable
+fun FitText(text: androidx.compose.ui.text.AnnotatedString, style: androidx.compose.ui.text.TextStyle, modifier: Modifier = Modifier, maxLines: Int = 2) {
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val maxW = constraints.maxWidth
+        val fits = remember(text, style, maxW, maxLines) {
+            !measurer.measure(text, style, maxLines = maxLines, constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxW)).hasVisualOverflow
+        }
+        if (fits) Text(text, style = style, maxLines = maxLines)
+        else Text(text, style = style, maxLines = 1, softWrap = false, modifier = Modifier.fillMaxWidth().scrollingLine())
+    }
+}
+
+/** Marks text that scrolls on purpose (the layout check reads it whole, not as cut off). */
+val MarqueeText = androidx.compose.ui.semantics.SemanticsPropertyKey<Boolean>("DelphisMarquee")
+
+/** Marks words that stand in for a picture (a game's title on its cover while there's no cover art): not a label. */
+val CoverText = androidx.compose.ui.semantics.SemanticsPropertyKey<Boolean>("DelphisCoverText")
+
+/** Marks a pop-up drawn over the screen (the layout check compares its words with each other, not with what's under it). */
+val PopupLayer = androidx.compose.ui.semantics.SemanticsPropertyKey<Boolean>("DelphisLayer")
 
 /**
  * Fit check: buttons, chips and hints report a label that didn't fit its space (it would be cut off).
@@ -456,3 +538,7 @@ object TextFit {
         }
     }
 }
+
+/** Text size for a mark (✓, !, i) inside a fixed-size circle: it keeps its size whatever Android's text size, so it always fits its circle. */
+@Composable
+fun markSp(size: Float): androidx.compose.ui.unit.TextUnit = (size / androidx.compose.ui.platform.LocalDensity.current.fontScale).sp

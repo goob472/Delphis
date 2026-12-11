@@ -67,6 +67,9 @@ object DolphinConfigWriter {
             options.remove("IR/Auto-Hide")
         }
 
+        // Rumble: the game's motor goes to the controller (or the device itself), see Rumble.
+        Rumble.expression(controller.rumble, controller.devices, controller.rumbleBuiltIn)?.let { lines["Rumble/Motor"] = it }
+
         return buildString {
             appendLine("[Profile]")
             appendLine("Device = ${controller.dolphinDevice}")
@@ -244,6 +247,18 @@ object DolphinConfigWriter {
 
     val DSU_CLIENT_INI = listOf("Config", "DSUClient.ini")
 
+    val HOTKEYS_INI = listOf("Config", "Hotkeys.ini")
+    const val SAVE_HOTKEY = "Save State/Save State Slot 9"
+    const val LOAD_HOTKEY = "Load State/Load State Slot 9"
+
+    /**
+     * Config/Hotkeys.ini with Dolphin's "Save State Slot 9" / "Load State Slot 9" on Delphis' hidden pad buttons
+     * (the Quick Save slot), keeping every other hotkey. Older Dolphins ignore the file on Android.
+     */
+    fun hotkeysIni(existing: String): String = IniEditor(existing).apply {
+        set("Hotkeys", mapOf(SAVE_HOTKEY to "`${Dsu.DEVICE}:${Dsu.SAVE_INPUT}`", LOAD_HOTKEY to "`${Dsu.DEVICE}:${Dsu.LOAD_INPUT}`"))
+    }.toString()
+
     /** Dolphin's Quick Save/Load slot: NativeLibrary.SaveState(9) → StateSaves/<GAMEID>.s09. */
     fun quickStatePath(gameId: String) = listOf("StateSaves", "$gameId.s09")
 
@@ -271,10 +286,10 @@ object DolphinConfigWriter {
     }
 
     /** Removes the companion's override from a game INI (used by "Restore Dolphin defaults"). */
-    fun clearGameIni(existing: String): String = IniEditor(existing).apply {
+    fun clearGameIni(existing: String): String = Resolution.applyToGameIni(IniEditor(existing).apply {
         remove("Controls", "WiimoteProfile1")
         remove("Controls", "PadProfile1")
-    }.toString()
+    }.toString(), Resolution.Level.DOLPHIN)
 }
 
 /** Minimal line-preserving INI editor: enough for Dolphin's simple `key = value` files. */

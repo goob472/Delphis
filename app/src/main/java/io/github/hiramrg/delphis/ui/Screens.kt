@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -125,13 +128,15 @@ fun BarClock(modifier: Modifier = Modifier) {
 }
 
 /**
- * Bar D: no pill, just a soft line along the top. Left and right get equal halves of what's left after
- * the clock, so the clock is always centred and the two sides can never run into it (hints wrap instead).
+ * Bar D: no pill, just a soft line along the top. The clock sits in the middle when there's room; when the
+ * right side's hints need more, the clock moves left (into the left side's free space), and only then do
+ * the hints shrink a little (down to 75%). They always stay on one line.
  */
 @Composable
 fun WiiBar(left: @Composable RowScope.() -> Unit, right: @Composable RowScope.() -> Unit, modifier: Modifier = Modifier) {
     val c = LocalWii.current
-    Row(
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.ui.layout.SubcomposeLayout(
         modifier.padding(bottom = 8.dp).fillMaxWidth().height(48.dp)
             .drawBehind {
                 val y = 1.dp.toPx()
@@ -141,11 +146,30 @@ fun WiiBar(left: @Composable RowScope.() -> Unit, right: @Composable RowScope.()
                 )
             }
             .padding(start = 12.dp, end = 12.dp, top = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, content = left)
-        BarClock()
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, content = right)
+    ) { cons ->
+        val w = cons.maxWidth; val h = cons.maxHeight
+        val gap = 12.dp.roundToPx()
+        val loose = androidx.compose.ui.unit.Constraints(maxWidth = w, maxHeight = h)
+        val clock = subcompose("clock") { BarClock() }.first().measure(loose)
+        val leftP = subcompose("left") { Row(verticalAlignment = Alignment.CenterVertically, content = left) }.first()
+            .measure(loose.copy(maxWidth = ((w - clock.width) / 2).coerceAtLeast(0)))
+        val room = (w - leftP.width - clock.width - 2 * gap).coerceAtLeast(0)
+        var rightP: androidx.compose.ui.layout.Placeable? = null
+        for (scale in listOf(1f, 0.9f, 0.82f, 0.75f)) {
+            val m = subcompose("right$scale") {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density * scale, density.fontScale),
+                ) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, content = right) }
+            }.first()
+            if (m.maxIntrinsicWidth(h) <= room || scale == 0.75f) { rightP = m.measure(loose.copy(maxWidth = room)); break }
+        }
+        val r = rightP!!
+        val clockX = ((w - clock.width) / 2).coerceAtMost(w - r.width - gap - clock.width).coerceAtLeast(leftP.width + gap)
+        layout(w, h) {
+            leftP.place(0, (h - leftP.height) / 2)
+            clock.place(clockX, (h - clock.height) / 2)
+            r.place(w - r.width, (h - r.height) / 2)
+        }
     }
 }
 
@@ -190,7 +214,7 @@ fun Cover(act: MainActivity, game: GameEntry, show: Boolean, modifier: Modifier,
     Box(modifier.clip(RoundedCornerShape(10.dp)).background(if (game.info.platform == Platform.GAMECUBE) Color(0xFF3B2F66) else Color(0xFF2B3F9E)), contentAlignment = Alignment.Center) {
         val b = bitmap
         if (b != null) Image(b.asImageBitmap(), game.info.title, contentScale = ContentScale.Crop, filterQuality = androidx.compose.ui.graphics.FilterQuality.High, modifier = Modifier.fillMaxSize())
-        else Text(game.info.title, fontSize = titleSize.sp, color = Color.White, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(6.dp))
+        else Text(game.info.title, fontSize = titleSize.sp, color = Color.White, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { this[CoverText] = true }.padding(6.dp))
     }
 }
 
@@ -219,8 +243,9 @@ private fun KeyEvent.firstPress() = action == KeyEvent.ACTION_DOWN && repeatCoun
 fun HomeScreen(act: MainActivity) {
     // Delphis connected to RetroAchievements but Dolphin signed out: a notice with Sign in (Ⓨ).
     LaunchedEffect(Unit) { delay(1500); act.checkDolphinRa() }
-    // One screen: ask about the controller (none, or not checked yet) and warn if "close games" is off.
-    LaunchedEffect(Unit) { delay(600); act.checkControllerOnHome(); delay(900); act.checkHelperOnHome() }
+    // One screen: ask about the controller (none, or not checked yet). Then, once per opening, the Delphis check's
+    // notice if something needs attention ("close games" off, updates not allowed…), and a crash report offer.
+    LaunchedEffect(Unit) { delay(600); act.checkControllerOnHome(); delay(900); act.checkHealthOnHome(); delay(1500); act.checkCrashOnHome(); delay(4000); act.checkBackupOnHome() }
     val c = LocalWii.current
     @Suppress("UNUSED_VARIABLE") val v = act.statsVersion
     val lastPlayed = act.prefs.lastPlayed()
@@ -261,8 +286,9 @@ fun HomeScreen(act: MainActivity) {
     var holdingB by remember { mutableStateOf(false) }
     LaunchedEffect(holdingB) { if (holdingB) { delay(1000); if (holdingB) { holdingB = false; act.exitAll() } } }
     if (act.exitPrompt) ConfirmDialog(
-        "Delphis", "Exit Delphis?", "Closes Delphis on both screens and closes Dolphin too, so nothing keeps running in the background.",
-        confirm = "⏻ Exit", onCancel = { act.exitPrompt = false },
+        "Delphis", "Exit Delphis?",
+        (if (act.oneScreen) "Closes Delphis." else "Closes Delphis on both screens.") + " Dolphin may stay in Recent apps, which doesn't affect your games or saves.",
+        confirm = "Exit", onCancel = { act.exitPrompt = false },
     ) { act.exitAll() }
     val onKey by rememberUpdatedState<(KeyEvent) -> Boolean> { e ->
         val target = act.focusedGame ?: hero
@@ -325,6 +351,12 @@ fun HomeScreen(act: MainActivity) {
             }
             // ⊖ opens Settings from anywhere on Home.
             KeyEvent.KEYCODE_BUTTON_SELECT -> { if (e.firstPress()) act.screen = Screen.Settings; true }
+            // L2: "Delphis' helper has stopped" banner → Accessibility settings.
+            KeyEvent.KEYCODE_BUTTON_L2 -> {
+                val stopped = io.github.hiramrg.delphis.platform.DolphinExitService.stopped(act)
+                if (stopped && e.firstPress()) io.github.hiramrg.delphis.platform.DolphinExitService.openSettings(act)
+                stopped
+            }
             else -> false
         }
     }
@@ -339,6 +371,10 @@ fun HomeScreen(act: MainActivity) {
         UpdateBanner(act)
         Row(Modifier.weight(1f).fillMaxWidth()) {
             HomeRail(act, favorites, rowsMode, hero != null)
+            // "Helper has stopped" sits above the games, beside the rail (the rail keeps its full height).
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+            HelperBanner(act)
+            Row(Modifier.weight(1f).fillMaxWidth()) {
             if (rowsMode) HomeRows(act, hero, recent, favorites, lastPlayed, playTime, { showFavPicker = true })
             else LazyVerticalGrid(
                 columns = GridCells.Adaptive(96.dp), state = grid,
@@ -396,7 +432,9 @@ fun HomeScreen(act: MainActivity) {
                     items(shown, key = { it.uri.toString() }) { g -> GameCard(act, g, g.key in favorites, playTime[g.key] ?: 0L) }
                 }
             }
-        }
+                    }
+            }
+}
         HomeBar(act, rowsMode, sortPopup)
     }
     val row = act.homeRow
@@ -479,7 +517,7 @@ private fun SearchBox(act: MainActivity) {
                 Text(act.libraryQuery.ifEmpty { "Search" }, color = if (act.libraryQuery.isEmpty()) c.textDim else c.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (!editing && focused) HintText("Ⓐ type", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.accentText)
+        if (!editing && focused) HintText(PadGlyphs.or("Ⓐ type", "Tap to type"), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.accentText)
     }
     LaunchedEffect(editing) {
         if (editing) {
@@ -522,7 +560,7 @@ fun PlatformTag(p: Platform, small: Boolean = false) {
     val gc = p == Platform.GAMECUBE
     val fg = if (gc) Color.White else Color(0xFF1A6FB5)
     Row(
-        Modifier.height(if (small) 19.dp else 22.dp).clip(RoundedCornerShape(50)).background(if (gc) CubePurple else WiiWhite).padding(horizontal = if (small) 7.dp else 9.dp),
+        Modifier.heightIn(min = if (small) 19.dp else 22.dp).clip(RoundedCornerShape(50)).background(if (gc) CubePurple else WiiWhite).padding(horizontal = if (small) 7.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         // Same line icons as the rail: the remote for Wii, the cube for GameCube.
@@ -690,27 +728,28 @@ private fun GameInfoCard(act: MainActivity, g: GameEntry, focused: Boolean, cont
         }
         // About the game.
         Column(Modifier.weight(1.25f).fillMaxHeight()) {
-            Text(label.uppercase(), fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, color = c.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // (Explicit line heights: Material's 24 sp would push the hint line out of the card.)
+            FitText(label.uppercase(), TextStyle(fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, color = c.accentText, lineHeight = 13.sp), maxLines = 1)
             Spacer(Modifier.height(4.dp))
             CardTitle(g.info.title)
             Spacer(Modifier.weight(1f))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PlatformTag(g.info.platform, small = true)
-                Text("🕒 " + if (playMs > 60_000) formatPlayTime(playMs) + " played" else "Not played yet", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = c.text, maxLines = 1)
+                Text("🕒 " + if (playMs > 60_000) formatPlayTime(playMs) + " played" else "Not played yet", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = c.text, maxLines = 1, lineHeight = 16.sp)
             }
             Spacer(Modifier.height(7.dp))
             if (ach != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text("🏆 ${ach.unlocked} / ${ach.total}", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = c.text, maxLines = 1)
+                Text("🏆 ${ach.unlocked} / ${ach.total}", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = c.text, maxLines = 1, lineHeight = 16.sp)
                 Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(50)).background(c.cardBorder)) {
                     Box(Modifier.fillMaxHeight().fillMaxWidth((ach.percent / 100f).coerceIn(0.02f, 1f)).clip(RoundedCornerShape(50)).background(Color(0xFFF5C542)))
                 }
-                Text("${ach.percent}%", fontSize = 11.sp, color = c.textDim, maxLines = 1)
+                Text("${ach.percent}%", fontSize = 11.sp, color = c.textDim, maxLines = 1, lineHeight = 15.sp)
                 if (ach.savedAt != null) OfflineTag()
                 KeyIcon("R3", size = 16.dp)
-            } else Text("🏆 No achievements for this game", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.textDim, maxLines = 1)
-            Box(Modifier.padding(vertical = 8.dp).fillMaxWidth().height(1.dp).background(c.cardBorder.copy(alpha = 0.6f)))
+            } else Text("🏆 No achievements for this game", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.textDim, maxLines = 1, lineHeight = 16.sp)
+            Box(Modifier.padding(vertical = 7.dp).fillMaxWidth().height(1.dp).background(c.cardBorder.copy(alpha = 0.6f)))
             val suggestion = act.homeRow == HomeRow.FAVORITES && g.key !in favorites
-            HintText(if (suggestion) "Ⓐ Add to favorites  Ⓧ Game page" else "Ⓐ Play  Ⓧ Game page", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = if (focused) c.text else c.textDim)
+            HintText(PadGlyphs.or(if (suggestion) "Ⓐ Add to favorites  Ⓧ Game page" else "Ⓐ Play  Ⓧ Game page", "Tap to play"), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = if (focused) c.text else c.textDim, lineHeight = 19.sp)
         }
         // Ready to play: what loads when you press Play.
         val pshape = RoundedCornerShape(14.dp)
@@ -718,7 +757,7 @@ private fun GameInfoCard(act: MainActivity, g: GameEntry, focused: Boolean, cont
             Modifier.weight(1f).fillMaxHeight().clip(pshape).background(if (c.dark) Color(0xFF1D2127) else c.bg).border(1.5.dp, c.cardBorder.copy(alpha = 0.7f), pshape).padding(12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("✓ READY TO PLAY", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, color = c.green, maxLines = 1)
+            Text("✓ READY TO PLAY", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, color = c.green, maxLines = 1, lineHeight = 13.sp)
             ReadyRow(Icons.Outlined.SportsEsports, "Controls", preset?.name ?: "Choose on the game page", edited = preset != null && act.store.isEdited(preset.id))
             ReadyRow(Icons.Outlined.Restore, "Starts from", if (autosave) "Your autosave" else "The start")
             ReadyRow(Icons.Outlined.Crop169, "Screen", screenGid?.let { screenChipLabel(act.prefs.screenFor(it), it, act.prefs.gcUseHack) } ?: "16:9")
@@ -735,7 +774,7 @@ private fun ReadyRow(icon: androidx.compose.ui.graphics.vector.ImageVector, labe
             Icon(icon, null, tint = c.accentText, modifier = Modifier.size(17.dp))
         }
         Column {
-            Text(label.uppercase(), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, color = c.textDim, maxLines = 1)
+            Text(label.uppercase(), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, color = c.textDim, maxLines = 1, lineHeight = 12.sp)
             Text(
                 androidx.compose.ui.text.buildAnnotatedString {
                     append(withOrangeTags(value, c.orange))
@@ -762,7 +801,7 @@ private fun CardTitle(title: String) {
         else Text(
             title, style = style, maxLines = 1, softWrap = false,
             modifier = Modifier.align(Alignment.CenterStart).fillMaxWidth()
-                .basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1200, repeatDelayMillis = 1500, velocity = 40.dp),
+                .scrollingLine(initialDelayMillis = 1200, repeatDelayMillis = 1500, velocity = 40.dp),
         )
     }
 }
@@ -780,7 +819,7 @@ private fun FavoritesEmptyCard() {
         Column(Modifier.weight(1f)) {
             Text("FAVORITES", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, color = Color(0xFFE8D38A))
             Text("No favorites yet", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-            HintText("Ⓐ on “+” to pick some, or Ⓐ on a suggestion to add it. Ⓨ on any game adds it too.", fontSize = 11.5.sp)
+            HintText(PadGlyphs.or("Ⓐ on “+” to pick some, or Ⓐ on a suggestion to add it. Ⓨ on any game adds it too.", "Tap “+” to pick some, or tap a suggestion to add it."), fontSize = 11.5.sp)
         }
     }
 }
@@ -865,7 +904,7 @@ private fun GameRowView(act: MainActivity, row: HomeRow, games: List<GameEntry>,
                 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
                 Text(
                     here.info.title, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = c.accentText, maxLines = 1, softWrap = false,
-                    modifier = Modifier.weight(1f, fill = false).basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 900, repeatDelayMillis = 1500, velocity = 32.dp),
+                    modifier = Modifier.weight(1f, fill = false).scrollingLine(initialDelayMillis = 900, repeatDelayMillis = 1500, velocity = 32.dp),
                 )
             }
         }
@@ -959,7 +998,7 @@ private fun FavoritesPicker(act: MainActivity, favorites: Set<String>, onDone: (
                 }
             }
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                HintText("Ⓐ Add / remove", fontSize = 12.sp)
+                HintText(PadGlyphs.or("Ⓐ Add / remove", "Tap a game to add or remove it"), fontSize = 12.sp)
                 Spacer(Modifier.weight(1f))
                 WiiButton("Ⓨ Done", onClick = onDone, primary = true, fontSize = 14.sp)
             }
@@ -1035,12 +1074,16 @@ private fun HomeBar(act: MainActivity, rowsMode: Boolean, lit: Boolean) {
     val round = RoundedCornerShape(50)
     WiiBar(
         left = {
-            Box(
-                Modifier.size(36.dp).focusRing(round).channel(round)
-                    .onFocusChanged { if (it.isFocused) { act.homeFocusedTile = true; act.focusedGame = null; act.homeRow = null } }
-                    .clickable { act.screen = Screen.Settings },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Filled.Settings, "Settings", tint = c.textDim, modifier = Modifier.size(20.dp)) }
+            Box {
+                Box(
+                    Modifier.size(36.dp).focusRing(round).channel(round)
+                        .onFocusChanged { if (it.isFocused) { act.homeFocusedTile = true; act.focusedGame = null; act.homeRow = null } }
+                        .clickable { act.screen = Screen.Settings },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Filled.Settings, "Settings", tint = c.textDim, modifier = Modifier.size(20.dp)) }
+                // Something in the Delphis check needs attention (Settings → Diagnostics).
+                if (act.checkIssues > 0) AttentionDot(Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-2).dp))
+            }
             // ⊖ opens Settings too. Same spacing for each button and its shortcut: ⚙ ⊖ · ⏻ Hold Ⓑ.
             Box(Modifier.padding(start = 8.dp)) { KeyIcon("⊖") }
             // ⏻ exits Delphis (asks first). Holding Ⓑ on Home does the same.
@@ -1050,7 +1093,7 @@ private fun HomeBar(act: MainActivity, rowsMode: Boolean, lit: Boolean) {
                     .clickable { act.exitPrompt = true },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Outlined.PowerSettingsNew, "Exit Delphis", tint = c.textDim, modifier = Modifier.size(20.dp)) }
-            HintText("Hold Ⓑ", Modifier.padding(start = 8.dp), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+            if (!PadGlyphs.touch) HintText("Hold Ⓑ", Modifier.padding(start = 8.dp), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
         },
         right = {
             // No button hints here: the pinned card and the rail show them. On a row, its sort (R1 changes it);
@@ -1101,8 +1144,24 @@ private fun SortIcon(tint: Color) {
 fun Modifier.focusRing(shape: androidx.compose.ui.graphics.Shape, width: androidx.compose.ui.unit.Dp = 3.dp, fill: Boolean = false): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val c = LocalWii.current
-    // The cursor breathes (deep ↔ bright blue) so it's easy to spot, like the Wii Menu's.
-    this.then(if (focused) Modifier.then(if (fill) Modifier.background(c.accentSoft, shape) else Modifier).border(width, breathingAccent(), shape) else Modifier)
+    // The cursor: a breathing ring (blue ↔ white; blue ↔ navy in light mode) with a strip of background between it
+    // and the item, so it stands out on any colour, a blue button included.
+    val ring = if (focused) breathingAccent() else Color.Transparent
+    val gap = c.bg
+    this.then(if (focused && fill) Modifier.background(c.accentSoft, shape) else Modifier)
+        .drawWithContent {
+            drawContent()
+            if (!focused) return@drawWithContent
+            val w = width.toPx(); val g = 2.5.dp.toPx()
+            fun stroke(inset: Float, sw: Float, col: Color) {
+                val sz = androidx.compose.ui.geometry.Size(size.width - 2 * inset, size.height - 2 * inset)
+                if (sz.width <= 0f || sz.height <= 0f) return
+                val outline = shape.createOutline(sz, layoutDirection, this)
+                translate(inset, inset) { drawOutline(outline, col, style = androidx.compose.ui.graphics.drawscope.Stroke(sw)) }
+            }
+            stroke(w / 2f, w, ring)
+            stroke(w + g / 2f, g, gap)
+        }
         .onFocusChanged { focused = it.hasFocus }
 }
 
@@ -1401,26 +1460,43 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
         act.statsVersion++
     }
 
-    // Earlier autosaves (kept before each autosave overwrites Dolphin's Quick Save slot).
-    var backupsVersion by remember { mutableIntStateOf(0) }
-    var showBackups by remember { mutableStateOf(false) }
-    val backups by produceState(emptyList<io.github.hiramrg.delphis.platform.DolphinBridge.AutosaveBackup>(), game.key, act.statsVersion, backupsVersion) {
-        value = if (!act.prefs.autoSaveFor(game.info.gameId)) emptyList()
-        else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { act.bridge.autosaveBackups(game.info.gameId) }
+    // Saves: the latest autosave, the earlier ones Delphis keeps, and Dolphin's own save slots.
+    var savesVersion by remember { mutableIntStateOf(0) }
+    var showSaves by remember { mutableStateOf(io.github.hiramrg.delphis.platform.TestHooks.savesDialog) }
+    // Screenshots of this game (Photos → Pictures/Delphis/<game>): from the Saves window (Y), or R2 when there are no saves.
+    var shotsVersion by remember { mutableIntStateOf(0) }
+    val shots = rememberScreenshots(game.info.title, shotsVersion)
+    var showShots by remember { mutableStateOf(io.github.hiramrg.delphis.platform.TestHooks.screenshotsDialog) }
+    if (showShots && shots.isNotEmpty()) ScreenshotsDialog(game.info.title, shots, onDismiss = { showShots = false }, onChanged = { shotsVersion++ })
+    val saves by produceState(io.github.hiramrg.delphis.platform.TestHooks.saves, game.key, act.statsVersion, savesVersion) {
+        if (io.github.hiramrg.delphis.platform.TestHooks.saves.isEmpty()) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { act.bridge.saves(game.info.gameId) }
     }
-    if (showBackups && backups.isNotEmpty()) {
-        EarlierAutosavesDialog(backups, onDismiss = { showBackups = false }) { chosen ->
-            showBackups = false
-            val id = game.info.gameId ?: return@EarlierAutosavesDialog
+    if (showSaves && saves.isNotEmpty()) {
+        val actions = remember(game.key) {
+            val id = game.info.gameId
+            SaveActions(
+                keep = { e, name ->
+                    if (id == null) io.github.hiramrg.delphis.platform.DolphinBridge.KeepResult.FAILED
+                    else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { act.bridge.keepSave(id, e, name) }
+                        .also { if (it == io.github.hiramrg.delphis.platform.DolphinBridge.KeepResult.KEPT) act.prefs.rememberKeptName(id, io.github.hiramrg.delphis.core.KeptSaves.cleanName(name)) }
+                },
+                delete = { e -> id != null && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { act.bridge.deleteKept(id, e.keptId) } },
+            )
+        }
+        SavesDialog(game.info.title, saves, onDismiss = { showSaves = false }, actions = actions, yourNames = { game.info.gameId?.let { act.prefs.keptNames(it) }.orEmpty() }, onChanged = { savesVersion++ },
+            screenshots = shots.size, onScreenshots = { showSaves = false; showShots = true }) { chosen ->
+            showSaves = false
+            val id = game.info.gameId ?: return@SavesDialog
             act.lifecycleScope.launch {
-                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { act.bridge.restoreAutosave(id, chosen) }
-                if (ok) Notices.done(act, "Autosave restored", "Play continues from the save of ${formatSaveTime(chosen.savedAt)}.")
-                else Notices.problem(act, "Couldn't restore that autosave")
-                backupsVersion++
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { act.bridge.prepareSave(id, chosen) }
+                savesVersion++
                 act.statsVersion++
+                if (ok) p.play(fromSave = true)
+                else Notices.problem(act, "Couldn't use that save", "Delphis couldn't copy it into Dolphin's folder. Nothing was changed.")
             }
         }
     }
+    val latestSave = saves.firstOrNull { it.isLatest }
 
     // Multiplayer: who plays this game (only offered when a controller besides the Thor is connected).
     val pads = io.github.hiramrg.delphis.platform.rememberPads(act.prefs)
@@ -1432,8 +1508,9 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
     var showPlayers by remember { mutableStateOf(false) }
     if (showPlayers && multiplayer) {
         PlayersDialog(
-            game.info.title, pads, playerSetup, onChange = { playerSetup = it; act.prefs.setPlayerSetup(gameId!!, it) }, onDismiss = { showPlayers = false },
+            game.info.title, pads, playerSetup, onChange = { playerSetup = it; act.prefs.setPlayerSetup(gameId!!, it); PadGlyphs.update(act.oneScreen) }, onDismiss = { showPlayers = false },
             onChecked = { pad, byLabel -> act.prefs.setPadByLabel(pad.key, byLabel) },
+            translate = { e -> io.github.hiramrg.delphis.platform.PadKeys.translate(e, act.prefs, act.oneScreen) },
         )
     }
 
@@ -1445,7 +1522,7 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
     // GameCube: how the 4:3 picture fills the 16:9 screen (written to Dolphin when the game starts).
     val screenGid = game.info.gameId?.takeIf { game.info.platform == io.github.hiramrg.delphis.core.Platform.GAMECUBE }
     var screen by remember(game.key) { mutableStateOf(screenGid?.let { act.prefs.screenFor(it) }) }
-    var showScreen by remember { mutableStateOf(false) }
+    var showScreen by remember { mutableStateOf(io.github.hiramrg.delphis.platform.TestHooks.pictureTab != null) }
     val coverColour by produceState(android.graphics.Color.rgb(75, 58, 143), screenGid) {
         screenGid?.let { value = io.github.hiramrg.delphis.platform.SideFill.colourOf(act.covers.load(it)) }
     }
@@ -1456,11 +1533,21 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
     val lookGid = game.info.gameId?.takeIf { act.prefs.looksEnabled }
     var look by remember(game.key) { mutableStateOf(lookGid?.let { act.prefs.lookFor(it) }) }
     var lookBefore by remember { mutableStateOf(look) }
-    var pictureTab by remember { mutableIntStateOf(0) }
+    var pictureTab by remember { mutableIntStateOf(io.github.hiramrg.delphis.platform.TestHooks.pictureTab ?: 0) }
     fun setLook(l: io.github.hiramrg.delphis.core.Looks.Look) { look = l; lookGid?.let { act.prefs.setLookFor(it, l) } }
-    fun openScreen() { screenBefore = screen; lookBefore = look; pictureTab = if (screen == null) 1 else 0; showScreen = true }
-    fun cancelScreen() { screenBefore?.let { setScreen(it) }; lookBefore?.let { setLook(it) }; showScreen = false }
-    val hasPicture = screen != null || look != null
+    // Resolution (how sharp), per game: the Picture panel's third tab.
+    val resGid = game.info.gameId
+    var res by remember(game.key) { mutableStateOf(resGid?.let { act.prefs.resolutionFor(it) }) }
+    var resBefore by remember { mutableStateOf(res) }
+    val resAdvice = remember { io.github.hiramrg.delphis.platform.DeviceInfo.resolutionAdvice(act) }
+    fun setRes(l: io.github.hiramrg.delphis.core.Resolution.Level) { res = l; resGid?.let { act.prefs.setResolutionFor(it, l) } }
+    val picTabs = pictureTabs(screen != null, look != null, res != null)
+    // The D-pad moves a glow over the cards; Ⓐ picks the card under it (nothing changes by just moving).
+    var lookCursor by remember(game.key) { mutableStateOf(look) }
+    var resCursor by remember(game.key) { mutableStateOf(res) }
+    fun openScreen() { screenBefore = screen; lookBefore = look; resBefore = res; lookCursor = look; resCursor = res; pictureTab = picTabs.first(); showScreen = true }
+    fun cancelScreen() { screenBefore?.let { setScreen(it) }; lookBefore?.let { setLook(it) }; resBefore?.let { setRes(it) }; showScreen = false }
+    val hasPicture = screen != null || look != null || res != null
 
     // Recommended settings: the Dolphin wiki's bug fixes for this game, written when it starts (on by default).
     val wikiFixes = remember(gameId) { io.github.hiramrg.delphis.core.RecommendedSettings.forGame(gameId) }
@@ -1502,19 +1589,34 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
             return@rememberUpdatedState true
         }
         if (showScreen && hasPicture) {
-            // Picture panel open: L1 / R1 = Screen / Look tab; Screen: Ⓨ = 4:3 / 16:9, ◀ ▶ = card;
-            // Look: the D-pad moves on the grid. Ⓐ Done, Ⓑ Cancel; nothing else reaches the page.
-            val onLook = look != null && (pictureTab == 1 || sc == null)
+            // Picture panel open: L2 / R2 (or L1 / R1) = Screen / Look / Sharpness; Screen: Ⓧ = 4:3 / 16:9, the D-pad
+            // = option; Look / Sharpness: the D-pad moves on the list (two columns). Ⓐ Done, Ⓑ Cancel; nothing else reaches the page.
+            val shownTab = if (pictureTab in picTabs) pictureTab else picTabs.first()
+            val onLook = shownTab == 1
+            val onRes = shownTab == 2
             val lk = look
+            val rs = res
+            val rc = resCursor ?: rs
+            if (onRes && rc != null && e.action == KeyEvent.ACTION_DOWN) when (e.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> { resCursor = io.github.hiramrg.delphis.core.Resolution.step(rc, -1); return@rememberUpdatedState true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { resCursor = io.github.hiramrg.delphis.core.Resolution.step(rc, 1); return@rememberUpdatedState true }
+                KeyEvent.KEYCODE_DPAD_UP -> { resCursor = io.github.hiramrg.delphis.core.Resolution.step(rc, -2); return@rememberUpdatedState true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { resCursor = io.github.hiramrg.delphis.core.Resolution.step(rc, 2); return@rememberUpdatedState true }
+                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> { if (e.repeatCount == 0) setRes(rc); return@rememberUpdatedState true }
+            }
+            val lc = lookCursor ?: lk
             if (e.action == KeyEvent.ACTION_DOWN) when (e.keyCode) {
-                KeyEvent.KEYCODE_BUTTON_L1 -> if (sc != null) pictureTab = 0
-                KeyEvent.KEYCODE_BUTTON_R1 -> if (look != null) pictureTab = 1
-                KeyEvent.KEYCODE_BUTTON_Y -> if (!onLook && sc != null && e.repeatCount == 0) setScreen(sc.copy(shape = if (sc.shape == io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE) io.github.hiramrg.delphis.core.GameScreen.Shape.STANDARD else io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE))
-                KeyEvent.KEYCODE_DPAD_LEFT -> if (onLook && lk != null) setLook(lookStep(lk, -1)) else if (sc != null) setScreen(screenStep(sc, -1))
-                KeyEvent.KEYCODE_DPAD_RIGHT -> if (onLook && lk != null) setLook(lookStep(lk, 1)) else if (sc != null) setScreen(screenStep(sc, 1))
-                KeyEvent.KEYCODE_DPAD_UP -> if (onLook && lk != null) setLook(lookStep(lk, -3))
-                KeyEvent.KEYCODE_DPAD_DOWN -> if (onLook && lk != null) setLook(lookStep(lk, 3))
-                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> if (e.repeatCount == 0) showScreen = false
+                // L2 / R2 switch Screen / Look / Sharpness, as in the in-game menu (L1 / R1 too).
+                KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_L2 -> if (e.repeatCount == 0) picTabs.getOrNull(picTabs.indexOf(shownTab) - 1)?.let { pictureTab = it }
+                KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_BUTTON_R2 -> if (e.repeatCount == 0) picTabs.getOrNull(picTabs.indexOf(shownTab) + 1)?.let { pictureTab = it }
+                KeyEvent.KEYCODE_BUTTON_X -> if (!onLook && !onRes && sc != null && e.repeatCount == 0) setScreen(sc.copy(shape = if (sc.shape == io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE) io.github.hiramrg.delphis.core.GameScreen.Shape.STANDARD else io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE))
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (onLook && lc != null) lookCursor = lookStep(lc, -1) else if (!onRes && sc != null) setScreen(screenStep(sc, -1))
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (onLook && lc != null) lookCursor = lookStep(lc, 1) else if (!onRes && sc != null) setScreen(screenStep(sc, 1))
+                KeyEvent.KEYCODE_DPAD_UP -> if (onLook && lc != null) lookCursor = lookStep(lc, -2) else if (!onRes && sc != null) setScreen(screenStep(sc, -2))
+                KeyEvent.KEYCODE_DPAD_DOWN -> if (onLook && lc != null) lookCursor = lookStep(lc, 2) else if (!onRes && sc != null) setScreen(screenStep(sc, 2))
+                // Ⓐ picks the card under the glow (the Screen tab's cards change right away, so there Ⓐ is Done).
+                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> if (e.repeatCount == 0) { if (onLook && lc != null) setLook(lc) else showScreen = false }
+                KeyEvent.KEYCODE_BUTTON_START -> if (e.repeatCount == 0) showScreen = false
                 KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_SELECT -> if (e.repeatCount == 0) cancelScreen()
             }
             true
@@ -1528,7 +1630,7 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
             KeyEvent.KEYCODE_DPAD_UP -> { p.move(-1); true }
             KeyEvent.KEYCODE_BUTTON_X -> { if (e.repeatCount == 0 && p.editTarget != null) p.editing = true; true }
             KeyEvent.KEYCODE_BUTTON_Y -> { if (e.repeatCount == 0) showList = !showList; true }
-            KeyEvent.KEYCODE_BUTTON_R2 -> { if (e.repeatCount == 0 && backups.isNotEmpty()) showBackups = true; true }
+            KeyEvent.KEYCODE_BUTTON_R2 -> { if (e.repeatCount == 0) { if (saves.isNotEmpty()) showSaves = true else if (shots.isNotEmpty()) showShots = true }; true }
             KeyEvent.KEYCODE_BUTTON_L2 -> { if (e.repeatCount == 0 && !showList) viewToggle++; true }
             KeyEvent.KEYCODE_BUTTON_SELECT -> {
                 if (e.repeatCount == 0) { if (multiplayer) showPlayers = true else if (hasPicture) openScreen() }
@@ -1544,6 +1646,11 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
         }
     }
     DisposableEffect(Unit) { act.keyListener = { onKey(it) }; onDispose { act.keyListener = null } }
+    // The icons follow this game's Player 1 (its Players order) while its page is open.
+    DisposableEffect(game.key) {
+        PadGlyphs.gameKey = game.info.gameId; PadGlyphs.update(act.oneScreen)
+        onDispose { PadGlyphs.gameKey = null; PadGlyphs.update(act.oneScreen) }
+    }
 
     var menu by remember { mutableStateOf(false) }
     val shown = p.focused ?: p.selected
@@ -1557,19 +1664,24 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
             Box(Modifier.weight(1f, fill = false).aspectRatio(0.72f).clip(RoundedCornerShape(14.dp))) {
                 Cover(act, game, act.prefs.showCovers, Modifier.fillMaxSize(), titleSize = 14)
             }
-            Text(game.info.title, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 19.sp)
+            // Two lines when it fits, otherwise one line that scrolls (never cut).
+            FitText(game.info.title, TextStyle(fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 19.sp, color = c.text))
             Text(platformLabel(game.info.platform) + " · " + playSummary(act, game), fontSize = 11.sp, color = c.textDim, maxLines = 2)
-            if (rememberHasAutosave(act, game)) Text("▶ Resumes from autosave", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.accentText, maxLines = 1)
+            if (latestSave != null && rememberHasAutosave(act, game)) Text("▶ Continues from " + formatSaveTime(latestSave.savedAt), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.accentText, maxLines = 2, lineHeight = 13.sp)
             else if (canAutosave && !gameAutosave && io.github.hiramrg.delphis.core.AutosaveRules.offByDefault(gameId)) Text(
                 "🕒 Autosave is off so the game's clock matches the real time. Save in the game.",
                 fontSize = 10.5.sp, color = c.textDim, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 13.sp,
             )
+            // Saves (R2): pick which save Play continues from.
+            // As wide as the cover (one column of equal-width controls).
+            if (saves.isNotEmpty()) GameChip("↺ Saves (${saves.size})", "R2", modifier = Modifier.fillMaxWidth()) { showSaves = true }
+            else if (shots.isNotEmpty()) GameChip("📷 Screenshots (${shots.size})", "R2", short = "📷 Screenshots", modifier = Modifier.fillMaxWidth()) { showShots = true }
             Spacer(Modifier.height(2.dp))
             GameButton("▶", if (shown == null) "Choose a style" else "Play", "A", primary = true, enabled = shown != null) { p.play() }
         }
         // Right: one row of chips, then the controls card.
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 achievements?.let { a -> GameChip("🏆 ${a.unlocked}/${a.total}", "R3") { showAchievements = true } }
                 if (multiplayer) {
                     val newPad = pads.any { !it.builtIn && it.byLabel == null }
@@ -1578,7 +1690,11 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
                 }
                 // One Picture chip for the screen (GameCube) and the look: "▭ 16:9 · ✦ CRT".
                 if (hasPicture) {
-                    val parts = listOfNotNull(screen?.let { if (look != null) "▭ " + (if (it.shape == io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE) "16:9" else "4:3") else "▭ " + screenChipLabel(it, screenGid, act.prefs.gcUseHack) }, look?.let { "✦ " + it.label })
+                    val parts = listOfNotNull(
+                        screen?.let { if (look != null) "▭ " + (if (it.shape == io.github.hiramrg.delphis.core.GameScreen.Shape.WIDE) "16:9" else "4:3") else "▭ " + screenChipLabel(it, screenGid, act.prefs.gcUseHack) },
+                        look?.let { "✦ " + it.label },
+                        res?.takeIf { it != io.github.hiramrg.delphis.core.Resolution.Level.DOLPHIN }?.let { "▣ " + it.short },
+                    ).ifEmpty { listOf("▣ Picture") }
                     GameChip(parts.joinToString(" · "), if (multiplayer) "L3" else "⊖") { openScreen() }
                 }
                 // The wiki's fixes for this game: "✓ 1 wiki fix" when on; tap for the list and the switch.
@@ -1586,21 +1702,37 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
                     val n = wikiFixes.size
                     GameChip((if (wikiOn) "✓ " else "") + "$n wiki fix" + (if (n == 1) "" else "es"), null, on = wikiOn) { showWiki = true }
                 }
-                Spacer(Modifier.weight(1f))
-                if (canAutosave) GameChip((if (gameAutosave) "✓ " else "") + "Autosave", "L1", on = gameAutosave) { toggleGameAutosave() }
-                GameChip((if (p.rememberChoice) "✓ " else "") + "Remember", "R1", on = p.rememberChoice) { p.rememberChoice = !p.rememberChoice }
             }
             WiiCard(Modifier.fillMaxWidth().weight(1f), radius = 20.dp, padding = 12.dp) {
                 // Header: what the map shows. "✓ Selected controls" only when it's the preset in use.
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Header: what the map shows. Its buttons sit on the small "Selected controls" line (size S), so the
+                // name gets the whole width under them (two lines at most).
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(76.dp, 52.dp).clip(RoundedCornerShape(12.dp)).background(if (c.dark) c.sidebar else c.bg), contentAlignment = Alignment.Center) {
                         shown?.let { PresetIcon(it, Modifier.size(60.dp, 44.dp)) }
                     }
                     Column(Modifier.weight(1f)) {
-                        when {
-                            shown == null -> Text("CONTROLS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textDim, letterSpacing = 1.sp)
-                            p.browsing -> HintText("Ⓐ USE THESE CONTROLS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.accentText, letterSpacing = 1.sp)
-                            else -> SelectedControlsTitle(10.sp)
+                        Row(Modifier.fillMaxWidth().heightIn(min = ControlSize.S), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.weight(1f)) {
+                                when {
+                                    shown == null -> Text("CONTROLS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textDim, letterSpacing = 1.sp, maxLines = 1)
+                                    p.browsing -> HintText(PadGlyphs.or("Ⓐ USE THESE CONTROLS", "TAP TO USE THESE CONTROLS"), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.accentText, letterSpacing = 1.sp)
+                                    else -> SelectedControlsTitle(10.sp)
+                                }
+                            }
+                            PanelBtn(if (showList) "Done" else "Change", "Y", false, Modifier.then(if (showList) Modifier.border(2.dp, c.accent, RoundedCornerShape(50)) else Modifier), small = true) { showList = !showList }
+                            PanelBtn("✎ Edit", "X", false, enabled = p.editTarget != null, small = true) { p.editing = true }
+                            val canReset = shown != null && p.isEdited(shown)
+                            val canDelete = shown != null && act.store.isMine(shown.id)
+                            if (canReset || canDelete || saves.isNotEmpty() || shots.isNotEmpty()) Box {
+                                GameChip("⋯", null, height = ControlSize.S) { menu = true }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) { PadKeysBox(onBack = { menu = false }) { Column {
+                                    if (canReset) DropdownMenuItem(text = { Text("↺ Reset to default", color = Color(0xFFF0866E), fontWeight = FontWeight.Bold) }, onClick = { menu = false; confirmReset = shown })
+                                    if (canDelete) DropdownMenuItem(text = { Text("🗑 Delete this preset", color = Color(0xFFF0866E), fontWeight = FontWeight.Bold) }, onClick = { menu = false; confirmDelete = shown })
+                                    if (saves.isNotEmpty()) DropdownMenuItem(text = { HintText("↺ Saves (${saves.size}) · R2", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text) }, onClick = { menu = false; showSaves = true })
+                                    if (shots.isNotEmpty()) DropdownMenuItem(text = { Text("📷 Screenshots (${shots.size})", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text) }, onClick = { menu = false; showShots = true })
+                                } } }
+                            }
                         }
                         Text(
                             if (shown == null) androidx.compose.ui.text.AnnotatedString(p.suggestion.question)
@@ -1608,21 +1740,9 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
                                 append(withOrangeTags(shown.name, c.orange))
                                 if (p.isEdited(shown)) withStyle(androidx.compose.ui.text.SpanStyle(color = EditedAmber)) { append("  ●") }
                             },
-                            fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = c.text, maxLines = 2, lineHeight = 19.sp,
                         )
-                        shown?.let { Text(it.controller.label, fontSize = 11.sp, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    }
-                    PanelBtn(if (showList) "Done" else "Change", "Y", false, Modifier.then(if (showList) Modifier.border(2.dp, c.accent, RoundedCornerShape(50)) else Modifier)) { showList = !showList }
-                    PanelBtn("✎ Edit", "X", false, enabled = p.editTarget != null) { p.editing = true }
-                    val canReset = shown != null && p.isEdited(shown)
-                    val canDelete = shown != null && act.store.isMine(shown.id)
-                    if (canReset || canDelete || backups.isNotEmpty()) Box {
-                        GameChip("⋯", null) { menu = true }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            if (canReset) DropdownMenuItem(text = { Text("↺ Reset to default", color = Color(0xFFF0866E), fontWeight = FontWeight.Bold) }, onClick = { menu = false; confirmReset = shown })
-                            if (canDelete) DropdownMenuItem(text = { Text("🗑 Delete this preset", color = Color(0xFFF0866E), fontWeight = FontWeight.Bold) }, onClick = { menu = false; confirmDelete = shown })
-                            if (backups.isNotEmpty()) DropdownMenuItem(text = { HintText("↺ Earlier autosaves (${backups.size}) · R2", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text) }, onClick = { menu = false; showBackups = true })
-                        }
+                        shown?.let { Text(it.controller.label, fontSize = 11.sp, color = c.textDim, maxLines = 2, lineHeight = 13.sp) }
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -1643,6 +1763,10 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
     androidx.activity.compose.BackHandler(enabled = showList && !companion) { showList = false }
     AppBottomBar(null, leading = {
         if (showList && !companion) HomeBarPill("Back") { showList = false } else HomeBarPill { act.screen = Screen.Home }
+    }, trailing = {
+        // This game's settings, on the right of the bar (L1 / R1); blue rim + ✓ when on.
+        if (canAutosave) GameChip((if (gameAutosave) "✓ " else "") + "Autosave", "L1", on = gameAutosave) { toggleGameAutosave() }
+        GameChip((if (p.rememberChoice) "✓ " else "") + "Remember", "R1", on = p.rememberChoice) { p.rememberChoice = !p.rememberChoice }
     })
     }
     confirmReset?.let { r -> ResetConfirm(r.name, wide = true, onKeep = { confirmReset = null }) { confirmReset = null; p.resetToDefault(r) } }
@@ -1666,8 +1790,10 @@ fun GameScreen(act: MainActivity, game: GameEntry) {
     if (showScreen && hasPicture) PicturePanel(
         game.info.title, pictureTab, { pictureTab = it },
         sc, screenGid, act.prefs.gcUseHack, coverColour, { setScreen(it) },
-        look, { setLook(it) },
+        look, { setLook(it); lookCursor = it },
         onCancel = { cancelScreen() }, onDone = { showScreen = false },
+        res = res, onRes = { setRes(it); resCursor = it }, advice = resAdvice,
+        lookCursor = lookCursor, resCursor = resCursor, pickKey = "A",
     )
     }
 }
@@ -1714,17 +1840,27 @@ private fun screenChipLabel(sc: io.github.hiramrg.delphis.core.GameScreen.Choice
 
 /** A chip in the game page's top row: text, then the button that toggles it in small grey type ("L1"). */
 @Composable
-private fun GameChip(text: String, key: String?, on: Boolean = false, warn: Boolean = false, outline: Boolean = false, height: androidx.compose.ui.unit.Dp = 32.dp, onClick: () -> Unit) {
+private fun GameChip(text: String, key: String?, short: String? = null, on: Boolean = false, warn: Boolean = false, outline: Boolean = false, height: androidx.compose.ui.unit.Dp = ControlSize.M, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = LocalWii.current
     val shape = ChipShape
-    Row(
-        Modifier.height(height).channel(shape, lit = on || outline)
-            .then(if (warn) Modifier.border(2.dp, c.orange, shape) else Modifier)
-            .clickable(onClick = onClick).padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(text, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = if (warn) c.orange else c.text, maxLines = 1, onTextLayout = { TextFit.check(text, it) })
-        if (key != null) KeyIcon(key)
+    val chip: @Composable (String) -> Unit = { label ->
+        Row(
+            Modifier.heightIn(min = height).channel(shape, lit = on || outline)
+                .then(if (warn) Modifier.border(2.dp, c.orange, shape) else Modifier)
+                .clickable(onClick = onClick).padding(start = 14.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+            Text(label, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = if (warn) c.orange else c.text, maxLines = 1, onTextLayout = { TextFit.check(label, it) })
+            if (key != null) KeyIcon(key)
+        }
+    }
+    if (short == null) { Box(modifier, propagateMinConstraints = true) { chip(text) }; return }
+    // [short] replaces the words when the whole chip wouldn't fit (never cut).
+    androidx.compose.ui.layout.Layout(contents = listOf({ chip(text) }, { chip(short) }), modifier = modifier) { (full, brief), cons ->
+        val f = full.first()
+        val use = if (!cons.hasBoundedWidth || f.maxIntrinsicWidth(cons.maxHeight.coerceAtMost(10_000)) <= cons.maxWidth) f else brief.first()
+        val p = use.measure(cons)
+        layout(p.width, p.height) { p.place(0, 0) }
     }
 }
 
@@ -1738,7 +1874,7 @@ private fun GameButton(icon: String, label: String, key: String, primary: Boolea
     val shape = ButtonShape
     val fg = if (primary) Color(0xFF0A2533) else c.text
     Row(
-        Modifier.fillMaxWidth().height(40.dp).alpha(if (enabled) 1f else 0.45f).focusRing(shape).channel(shape, primary)
+        Modifier.fillMaxWidth().height(if (primary) ControlSize.L else ControlSize.M).alpha(if (enabled) 1f else 0.45f).focusRing(shape).channel(shape, primary)
             .clickable(enabled = enabled, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
     ) {
@@ -1767,7 +1903,8 @@ class PresetGroups(choices: List<Preset>, alternatives: List<Preset>, mine: List
     val mine = mine.filter { m -> main.none { it.id == m.id } }
     val gyro = all.filter { it.kind() == 1 && it !in main }
     val trackpad = all.filter { it.kind() == 2 && it !in main }
-    val others = alternatives.filter { it.kind() == 0 && it !in main }
+    // The generic layout with the same name as this game's own version ("Sideways Wii Remote") isn't listed twice.
+    val others = alternatives.filter { o -> o.kind() == 0 && o !in main && (main + this.mine).none { it.name.equals(o.name, ignoreCase = true) } }
     /** The sections in order: key, title (null = "Suggested for <game>"), presets. */
     val sections get() = listOf(
         Triple("suggested", null, main),
@@ -2010,9 +2147,13 @@ fun SetupScreen(act: MainActivity) {
 
 // ============================================================================ settings
 
+/** One screen: "Controls" is the Controllers page (no Thor there). */
+fun SettingsSection.title(act: MainActivity): String = if (this == SettingsSection.CONTROLS && act.oneScreen) "Controllers" else label
+
 enum class SettingsSection(val label: String) {
     APPEARANCE("Appearance"), SOUND("Sound"), CONTROLS("Controls"), GYRO("Gyro aiming"), CLOSING("Closing games"),
-    DISPLAY("Display"), BOTTOM("Bottom screen"), ACHIEVEMENTS("Achievements"), LIBRARY("Library & folders"), FRONTENDS("Frontends"), UPDATES("Updates"), HELP("Diagnostics"),
+    DISPLAY("Display"), BOTTOM("Bottom screen"), SAVES("Saves"), ACHIEVEMENTS("Achievements"), STATS("Play stats"), LIBRARY("Library & folders"), BACKUP("Backup"),
+    FRONTENDS("Frontends"), UPDATES("Updates"), HELP("Diagnostics"),
 }
 
 @Composable
@@ -2048,7 +2189,10 @@ fun SettingsScreen(act: MainActivity) {
                 Spacer(Modifier.height(6.dp))
                 // One screen: no "Bottom screen" page.
                 val one = act.oneScreen
-                SettingsSection.entries.filter { !(one && it == SettingsSection.BOTTOM) }.forEach { s -> SettingsNavItem(s, act.settingsSection == s) { act.settingsSection = s } }
+                SettingsSection.entries.filter { !(one && it == SettingsSection.BOTTOM) }.forEach { s ->
+                    // Diagnostics: the Delphis check's dot while something needs attention.
+                    SettingsNavItem(s, act.settingsSection == s, dot = s == SettingsSection.HELP && act.checkIssues > 0, label = s.title(act)) { act.settingsSection = s }
+                }
             }
             }
             @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -2056,21 +2200,31 @@ fun SettingsScreen(act: MainActivity) {
             Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(pageScroll).padding(start = 12.dp, end = 18.dp, top = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column {
                     CapsLabel("Settings")
-                    Text(act.settingsSection.label, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(act.settingsSection.title(act), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 when (act.settingsSection) {
                     SettingsSection.APPEARANCE -> AppearanceSettings(act)
                     SettingsSection.SOUND -> SoundSettings(act)
-                    SettingsSection.CONTROLS -> ControlsSettings(act)
+                    SettingsSection.CONTROLS -> if (act.oneScreen) ControllersSettings(act) else ControlsSettings(act)
                     SettingsSection.GYRO -> GyroSettings(act)
                     SettingsSection.CLOSING -> ClosingSettings(act)
                     SettingsSection.DISPLAY -> DisplaySettings(act)
                     SettingsSection.BOTTOM -> BottomScreenSettings(act)
                     SettingsSection.ACHIEVEMENTS -> AchievementsSettings(act) { t, sub, on, change -> SwitchRow(t, sub, on, change) }
                     SettingsSection.LIBRARY -> LibrarySettings(act)
+                    SettingsSection.SAVES -> SavesSettings(act)
+                    SettingsSection.STATS -> PlayStatsSettings(act)
+                    SettingsSection.BACKUP -> BackupSettings(act)
                     SettingsSection.FRONTENDS -> FrontendSettings(act)
                     SettingsSection.UPDATES -> UpdatePanel(act)
-                    SettingsSection.HELP -> GroupCard {
+                    SettingsSection.HELP -> DelphisCheckCard(act)
+                }
+                if (act.settingsSection == SettingsSection.HELP) {
+                    GroupCard {
+                        SettingRow("Report a problem", "Tell us what went wrong. Delphis adds the details about your device, controller and game, without anything personal.", onClick = { act.openReport() }) {
+                            Text("Report ›", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = c.accentText)
+                        }
+                        RowDivider()
                         SettingRow("Diagnostics", "If presets don't respond or something crashes, open Diagnostics and copy the report.", onClick = { act.screen = Screen.Diagnostics }) {
                             Text("Open ›", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = c.accentText)
                         }
@@ -2114,13 +2268,16 @@ private fun settingsIcon(s: SettingsSection): androidx.compose.ui.graphics.vecto
     SettingsSection.BOTTOM -> Icons.Outlined.StayCurrentLandscape
     SettingsSection.ACHIEVEMENTS -> Icons.Outlined.EmojiEvents
     SettingsSection.LIBRARY -> Icons.Outlined.Folder
+    SettingsSection.SAVES -> Icons.Outlined.Save
+    SettingsSection.STATS -> Icons.Outlined.BarChart
+    SettingsSection.BACKUP -> Icons.Outlined.Backup
     SettingsSection.FRONTENDS -> Icons.Outlined.Launch
     SettingsSection.UPDATES -> Icons.Outlined.Download
     SettingsSection.HELP -> Icons.Outlined.HelpOutline
 }
 
 @Composable
-private fun SettingsNavItem(s: SettingsSection, lit: Boolean, onClick: () -> Unit) {
+private fun SettingsNavItem(s: SettingsSection, lit: Boolean, dot: Boolean = false, label: String = s.label, onClick: () -> Unit) {
     val c = LocalWii.current
     val shape = RoundedCornerShape(12.dp)
     Box(Modifier.fillMaxWidth().padding(start = 8.dp)) {
@@ -2131,23 +2288,20 @@ private fun SettingsNavItem(s: SettingsSection, lit: Boolean, onClick: () -> Uni
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(settingsIcon(s), null, tint = if (lit) c.accentText else c.textDim, modifier = Modifier.size(18.dp))
-            Text(s.label, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = if (lit) c.text else c.textDim, maxLines = 2, lineHeight = 16.sp)
+            Text(label, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = if (lit) c.text else c.textDim, maxLines = 2, lineHeight = 16.sp, modifier = Modifier.weight(1f, fill = false))
+            if (dot) AttentionDot()
         }
     }
 }
 
-/** Themed slider (accent thumb and track). */
+/** Themed slider (accent thumb and track); works with the D-pad (see [PadSlider]). */
 @Composable
 private fun WiiSlider(
     value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0, onValueChangeFinished: (() -> Unit)? = null,
+    step: Float = if (steps > 0) (valueRange.endInclusive - valueRange.start) / (steps + 1) else (valueRange.endInclusive - valueRange.start) / 20f,
 ) {
-    val c = LocalWii.current
-    Slider(
-        value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled, valueRange = valueRange, steps = steps,
-        onValueChangeFinished = onValueChangeFinished,
-        colors = SliderDefaults.colors(thumbColor = c.text, activeTrackColor = c.accent, inactiveTrackColor = c.cardBorder, activeTickColor = c.onAccent, inactiveTickColor = c.textDim),
-    )
+    PadSlider(value, onValueChange, modifier, enabled, valueRange, step, steps, onValueChangeFinished)
 }
 
 /** Filled dot with ✓ for the picked card (replaces Android's radio button). */
@@ -2158,7 +2312,7 @@ private fun SelectDot(selected: Boolean) {
         Modifier.padding(end = 8.dp).size(20.dp).clip(RoundedCornerShape(50)).background(if (selected) c.accent else Color.Transparent)
             .border(2.dp, if (selected) c.accent else c.cardBorder, RoundedCornerShape(50)),
         contentAlignment = Alignment.Center,
-    ) { if (selected) Text("✓", fontSize = 11.sp, fontWeight = FontWeight.Black, color = c.onAccent) }
+    ) { if (selected) Text("✓", fontSize = markSp(11f), lineHeight = markSp(11f), fontWeight = FontWeight.Black, color = c.onAccent) }
 }
 
 @Composable
@@ -2203,7 +2357,7 @@ private fun ThemeCard(title: String, sub: String, previews: List<WiiColors>, sel
             SelectDot(selected)
             Column {
                 Text(title, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                Text(sub, fontSize = 11.sp, color = c.textDim, maxLines = 1)
+                Text(sub, fontSize = 11.sp, color = c.textDim, maxLines = 2, lineHeight = 13.sp)
             }
         }
     }
@@ -2255,6 +2409,9 @@ private fun ControlsSettings(act: MainActivity) {
         ) { PanelBtn(if (prefs.calibratedDeviceName == null) "Start" else "Redo", null, prefs.calibratedDeviceName == null) { act.screen = Screen.ControllerCheck } }
     }
     SwitchRow("Invert motion steering", "For the Mario Kart \"tilt the Thor\" layout, if turning left steers right.", invert) { invert = it; prefs.invertMotion = it }
+    RumbleCard(act)
+    QuickSaveCard(act)
+    ScreenshotCard(act)
     Text("Gamepad name override (leave empty to use the checked/detected one)", fontSize = 13.sp)
     OutlinedTextField(
         value = deviceName, onValueChange = { deviceName = it; prefs.deviceName = it.ifBlank { null } },
@@ -2416,23 +2573,18 @@ private fun ScreensSettings(act: MainActivity) {
             ToggleRow("Touch controls when no controller is connected", "Shows Dolphin's on-screen buttons; they hide when you connect one.", touch) { touch = it; prefs.touchWhenNoController = it }
             RowDivider()
             ToggleRow("Warn when no controller is found", "Asks when you open Delphis without one.", warn) { warn = it; prefs.warnNoController = it }
+            RowDivider()
+            val bigger = remember(act.uiSize) { UiScale.factor(0, act.resources.displayMetrics.widthPixels / act.resources.displayMetrics.density, act.resources.displayMetrics.heightPixels / act.resources.displayMetrics.density) }
+            SettingRow(
+                "Interface size",
+                "Automatic makes Delphis fill a big screen the way it fills the Thor's, so it looks the same everywhere. " +
+                    if (bigger > 1f) "On this screen: ${UiScale.label(bigger)}." else "This screen is already the Thor's size, so nothing changes.",
+            ) {
+                Segmented(listOf(0 to "Automatic", 1 to "Normal"), act.uiSize, { act.uiSize = it; prefs.uiSize = it })
+            }
         }
     }
     if (one) {
-        var shortcut by remember { mutableIntStateOf(prefs.menuShortcut) }
-        CapsLabel("In-game menu")
-        GroupCard {
-            Column(Modifier.padding(horizontal = 8.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text("Open Delphis' menu with", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = c.text)
-                Text(
-                    "The Home button (⌂ on Switch, the Xbox button, PS on PlayStation) isn't used by games, so the game never sees it. " +
-                        "⊖ + Start: whichever you press second goes only to Delphis.",
-                    fontSize = 12.sp, color = c.textDim, lineHeight = 15.sp,
-                )
-                Segmented(listOf(0 to "⌂ Home button", 1 to "⊖ + Start", 2 to "Both"), shortcut, { shortcut = it; prefs.menuShortcut = it })
-                Text("The pill at the top of the game always works too.", fontSize = 11.5.sp, color = c.textDim)
-            }
-        }
         PillSettings(act)
     }
 }
@@ -2483,15 +2635,15 @@ private fun PillSettings(act: MainActivity) {
                     Text("${opacity.toInt()}%", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = c.text, modifier = Modifier.padding(start = 10.dp))
                 }
                 WiiSlider(
-                    opacity, { opacity = kotlin.math.round(it / 10f) * 10f; prefs.pillOpacity = opacity.toInt() }, Modifier.fillMaxWidth().focusRing(RoundedCornerShape(50), width = 2.5.dp),
+                    opacity, { opacity = kotlin.math.round(it / 10f) * 10f; prefs.pillOpacity = opacity.toInt() }, Modifier.fillMaxWidth(),
                     valueRange = 20f..100f, steps = 7, onValueChangeFinished = { prefs.pillOpacity = opacity.toInt() },
                 )
             }
             RowDivider()
             Column(Modifier.padding(horizontal = 8.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text("Show the full pill", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = c.text)
-                Text("With the shortcut and your controller, for 3 seconds when a game starts.", fontSize = 12.sp, color = c.textDim, lineHeight = 15.sp)
-                Segmented(listOf(0 to "Every game start", 1 to "New games only", 2 to "Never"), full, { full = it; prefs.pillFull = it })
+                Text("Show how to open the menu", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = c.text)
+                Text("\"Open Delphis' menu\" and the buttons to press, at the top of the game for 5 seconds when it starts.", fontSize = 12.sp, color = c.textDim, lineHeight = 15.sp)
+                Segmented(listOf(0 to "Every game start", 1 to "Once per game", 2 to "Never"), full, { full = it; prefs.pillFull = it })
             }
         }
     }
@@ -2503,7 +2655,9 @@ private fun BottomScreenSettings(act: MainActivity) {
     val c = LocalWii.current
     var screenMode by remember { mutableStateOf(prefs.bottomScreenMode) }
     var delaySec by remember { mutableIntStateOf(prefs.dimDelaySeconds) }
-    var brightness by remember { mutableFloatStateOf(prefs.brightnessPercent.toFloat()) }
+    var strength by remember { mutableStateOf(prefs.dimStrength) }
+    var wakeAch by remember { mutableStateOf(prefs.dimWakeForAchievements) }
+    var rememberOff by remember { mutableStateOf(prefs.autoDimRemember) }
     var swap by remember { mutableStateOf(prefs.swapScreens) }
     val pick: (BottomScreen.Mode) -> Unit = { screenMode = it; prefs.bottomScreenMode = it }
     CapsLabel("While you play")
@@ -2521,19 +2675,21 @@ private fun BottomScreenSettings(act: MainActivity) {
         }
     }
     if (screenMode == BottomScreen.Mode.DIM) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Dimmed level", fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(104.dp))
-            WiiSlider(
-                value = brightness, onValueChange = { brightness = it }, onValueChangeFinished = { prefs.brightnessPercent = brightness.toInt() },
-                valueRange = 0f..100f, modifier = Modifier.weight(1f),
-            )
-            Text("${brightness.toInt()}", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.End, modifier = Modifier.width(34.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("How dim", fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(96.dp))
+            io.github.hiramrg.delphis.core.Brightness.Strength.entries.forEach { st ->
+                WiiChip(st.label, selected = strength == st, onClick = { strength = st; prefs.dimStrength = st })
+            }
         }
-        Text("Normal brightness is set with the ☀ button on the in-game bottom screen.", fontSize = 11.sp, color = c.textDim)
+        Text("Compared with the bottom screen's normal brightness, so it still shows when the screens are dim at night.", fontSize = 11.sp, color = c.textDim)
+    }
+    if (screenMode != BottomScreen.Mode.ON) {
+        SwitchRow("Light up for achievements", "A few seconds when one unlocks, then it dims again.", wakeAch) { wakeAch = it; prefs.dimWakeForAchievements = it }
+        SwitchRow("Remember \"Auto-dim off\" for each game", "Offers \"Always for this game\" in game, for games where you watch the bottom screen.", rememberOff) { rememberOff = it; prefs.autoDimRemember = it }
     }
     Text(
-        "Touching the screen lights it up again for the full time; the first touch only wakes it. In game, tap the brightness pill " +
-            "to turn Auto-dim off just for that game, or to turn the bottom screen off.",
+        "The bottom screen matches the top screen's brightness unless you pick your own level with the ☀ button in game. " +
+            "Touching it lights it up again for the full time; the first touch only wakes it. Trackpad games dim instead of going black.",
         fontSize = 12.sp, color = c.textDim,
     )
     SwitchRow("Swap top and bottom screens", "Use if games open on the small screen.", swap) { swap = it; prefs.swapScreens = it }
@@ -2710,18 +2866,17 @@ private fun HoldToExit(modifier: Modifier) {
     val progress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(Unit) { progress.animateTo(1f, androidx.compose.animation.core.tween(1000, easing = androidx.compose.animation.core.LinearEasing)) }
     val shape = RoundedCornerShape(18.dp)
+    // One centred line beside the ring; the pill is at least 300 dp wide so it always looks the same.
     Row(
-        modifier.shadow(14.dp, shape).clip(shape).background(if (c.dark) Color(0xFF22272D) else c.card).border(2.dp, c.accent, shape).padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier.shadow(14.dp, shape).clip(shape).background(if (c.dark) Color(0xFF22272D) else c.card).border(2.dp, c.accent, shape)
+            .widthIn(min = 300.dp).padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
     ) {
-        androidx.compose.foundation.Canvas(Modifier.size(30.dp)) {
+        androidx.compose.foundation.Canvas(Modifier.size(32.dp)) {
             val st = androidx.compose.ui.graphics.drawscope.Stroke(4.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
             drawArc(c.cardBorder, 0f, 360f, false, style = st)
             drawArc(c.accent, -90f, 360f * progress.value, false, style = st)
         }
-        Column {
-            HintText("Keep holding Ⓑ to exit", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = c.text)
-            Text("Closes Delphis and Dolphin", fontSize = 11.5.sp, color = c.textDim)
-        }
+        HintText("Keep holding Ⓑ to exit Delphis", fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold, color = c.text)
     }
 }

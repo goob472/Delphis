@@ -17,7 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
+import io.github.hiramrg.delphis.ui.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,7 +61,8 @@ private val AchGoldBorder = Color(0xFF6B5A2E)
 fun rememberAchievements(prefs: Prefs, key: String, info: GameInfo): GameProgress? {
     val context = LocalContext.current
     val version by Achievements.version.collectAsState()
-    val p by produceState<GameProgress?>(null, key, version) {
+    val p by produceState<GameProgress?>(io.github.hiramrg.delphis.platform.TestHooks.achievements, key, version) {
+        io.github.hiramrg.delphis.platform.TestHooks.achievements?.let { value = it; return@produceState }
         value = if (prefs.raList && Achievements.account(prefs) != null) Achievements.progress(context, prefs, key, info) else null
     }
     return p
@@ -88,17 +89,20 @@ fun AchievementsChip(p: GameProgress, onClick: () -> Unit, modifier: Modifier = 
     )
 }
 
-private enum class AchFilter(val label: String) { ALL("All"), UNLOCKED("Unlocked"), LOCKED("Locked") }
+enum class AchFilter(val label: String) { NEXT("Next up"), ALL("All"), UNLOCKED("Unlocked") }
 
 /** The game's list: header with progress, a filter, then every achievement (unlocked first). */
 @Composable
 fun AchievementList(
     p: GameProgress, modifier: Modifier, onClose: (() -> Unit)? = null, closeLabel: String = "✕",
     listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
+    /** Set when the filter lives elsewhere (the in-game tab's bottom buttons): no filter row here then. */
+    shownFilter: AchFilter? = null,
 ) {
-    var filter by remember { mutableStateOf(AchFilter.ALL) }
+    var ownFilter by remember { mutableStateOf(AchFilter.ALL) }
+    val filter = shownFilter ?: ownFilter
     val items = remember(p, filter) {
-        p.sorted.filter { when (filter) { AchFilter.ALL -> true; AchFilter.UNLOCKED -> it.unlocked; AchFilter.LOCKED -> !it.unlocked } }
+        when (filter) { AchFilter.ALL -> p.sorted; AchFilter.UNLOCKED -> p.sorted.filter { it.unlocked }; AchFilter.NEXT -> p.nextUp }
     }
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -118,9 +122,18 @@ fun AchievementList(
         Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF15181C))) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(p.percent / 100f).background(Brush.horizontalGradient(listOf(AchGold, Color(0xFFF5D27A)))))
         }
-        SegmentedPill(AchFilter.entries.map { it to it.label }, filter, { filter = it }, Modifier.padding(bottom = 4.dp))
+        if (shownFilter == null) SegmentedPill(AchFilter.entries.map { it to it.label }, filter, { ownFilter = it }, Modifier.padding(bottom = 4.dp))
+        // A new filter starts at the top of its list.
+        LaunchedEffect(filter) { runCatching { listState.scrollToItem(0) } }
         LazyColumn(Modifier.weight(1f), state = listState) {
-            items(items, key = { it.id }) { AchievementRow(it) }
+            if (filter == AchFilter.NEXT && items.isNotEmpty()) item(key = "next-caption") {
+                Text(
+                    if (p.players > 0) "EASIEST NEXT · MOST PLAYERS HAVE THESE" else "STILL TO UNLOCK",
+                    fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, color = Color(0xFF9FD8F0), maxLines = 1,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
+                )
+            }
+            items(items, key = { it.id }) { AchievementRow(it, rarity = if (filter == AchFilter.NEXT) p.rarity(it) else null, dim = filter != AchFilter.NEXT) }
             if (items.isEmpty()) item {
                 Text(if (filter == AchFilter.UNLOCKED) "Nothing unlocked yet." else "All unlocked!", fontSize = 12.sp, color = Color(0xFF8E9AA6), modifier = Modifier.padding(10.dp))
             }
@@ -129,15 +142,23 @@ fun AchievementList(
 }
 
 @Composable
-private fun AchievementRow(a: Achievement) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 4.dp).alpha(if (a.unlocked) 1f else 0.6f), verticalAlignment = Alignment.CenterVertically) {
+private fun AchievementRow(a: Achievement, rarity: Int? = null, dim: Boolean = true) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 4.dp).alpha(if (a.unlocked || !dim) 1f else 0.6f), verticalAlignment = Alignment.CenterVertically) {
         BadgeImage(a.badgeUrl(), 34.dp)
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
-            Text(a.title, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(a.description, fontSize = 10.5.sp, color = Color(0xFFA3ADB8), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // Tight line heights (Material's 24 sp would make each row twice as tall): more achievements on screen.
+            Text(a.title, fontSize = 12.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(a.description, fontSize = 10.5.sp, lineHeight = 13.sp, color = Color(0xFFA3ADB8), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Text((if (a.unlocked) "✓ " else "") + "${a.points} pts", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, color = AchGold, modifier = Modifier.padding(start = 6.dp))
+        Column(Modifier.padding(start = 6.dp), horizontalAlignment = Alignment.End) {
+            Text((if (a.unlocked) "✓ " else "") + "${a.points} pts", fontSize = 10.5.sp, lineHeight = 13.sp, fontWeight = FontWeight.ExtraBold, color = AchGold, maxLines = 1)
+            // Next up: how many players have it.
+            if (rarity != null) Text(
+                "${io.github.hiramrg.delphis.core.rarityName(rarity)} · ${if (rarity < 1) "<1" else rarity}%", fontSize = 9.5.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                color = if (rarity < 15) Color(0xFFC9A0FF) else Color(0xFFA3ADB8),
+            )
+        }
     }
 }
 
@@ -147,7 +168,7 @@ fun AchievementsDialog(p: GameProgress, onDismiss: () -> Unit) {
     val focus = remember { FocusRequester() }
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    ScaledDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val shape = RoundedCornerShape(20.dp)
         AchievementList(
             p,
@@ -169,7 +190,7 @@ fun AchievementsDialog(p: GameProgress, onDismiss: () -> Unit) {
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 }
 
-/** The unlock badge on the bottom screen (slides down from the top for 5 s). */
+/** The unlock badge on the bottom screen (slides down from the top for the time set in Settings). */
 @Composable
 fun UnlockToast(popup: Achievements.Popup?, modifier: Modifier) {
     AnimatedVisibility(popup != null, modifier, enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut()) {
@@ -261,6 +282,7 @@ fun AchievementsSettings(act: MainActivity, switchRow: @Composable (String, Stri
             WiiChip(label, where == id, { where = id; prefs.raWhere = id })
         }
     }
+    if (popups) BadgeTimeRow(act)
     var hideDolphin by remember { mutableStateOf(prefs.raHideDolphin) }
     if (popups) switchRow(
         "Hide Dolphin's pop-ups",
@@ -282,7 +304,7 @@ private fun RaStatusRow(ok: Boolean, who: String, role: String, line: String, wa
         Box(
             Modifier.size(30.dp).clip(RoundedCornerShape(50)).background(if (ok) c.green.copy(alpha = 0.18f) else c.orange.copy(alpha = 0.18f)),
             contentAlignment = Alignment.Center,
-        ) { Text(if (ok) "✓" else "!", fontSize = 15.sp, fontWeight = FontWeight.Black, color = if (ok) c.green else c.orange) }
+        ) { Text(if (ok) "✓" else "!", fontSize = markSp(15f), lineHeight = markSp(15f), fontWeight = FontWeight.Black, color = if (ok) c.green else c.orange) }
         Column(Modifier.weight(1f)) {
             Text(
                 androidx.compose.ui.text.buildAnnotatedString {
@@ -336,7 +358,7 @@ private fun RaSignInPanel(act: MainActivity, startUser: String, needToken: Boole
             onDone(profile)
         }
     }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onCancel, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+    ScaledDialog(onDismissRequest = onCancel, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         PopupPanel(
             "RetroAchievements",
             when { needToken && needKey -> "Sign in Dolphin and Delphis"; needToken -> "Sign in Dolphin"; else -> "Connect Delphis" },
@@ -388,4 +410,82 @@ private fun OfflineLine(savedAt: Long) {
         OfflineTag()
         Text("Saved $whenText · new unlocks show when you're back online", fontSize = 11.sp, color = Color(0xFFA3ADB8), modifier = Modifier.weight(1f))
     }
+}
+
+// ------------------------------------------------------------------ Settings → Achievements → "Badge shows for"
+
+/** The badge time slider (D-pad left / right, 1 s a step) and an example badge that plays for that long. */
+@Composable
+private fun BadgeTimeRow(act: MainActivity) {
+    val prefs = act.prefs
+    val c = LocalWii.current
+    var seconds by remember { mutableFloatStateOf(prefs.raBadgeSeconds.toFloat()) }
+    // The example: 1 → 0 while it's on screen (the gold bar), restarted by each press.
+    var playId by remember { mutableIntStateOf(0) }
+    val left = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(playId) {
+        if (playId == 0) return@LaunchedEffect
+        left.snapTo(1f)
+        left.animateTo(0f, androidx.compose.animation.core.tween(seconds.toInt() * 1000, easing = androidx.compose.animation.core.LinearEasing))
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Badge shows for", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = c.text)
+                Text("How long the badge stays over the game.", fontSize = 12.sp, color = c.textDim, lineHeight = 15.sp)
+            }
+            Text("${seconds.toInt()} s", fontSize = 18.sp, fontWeight = FontWeight.Black, color = c.accentText, modifier = Modifier.padding(start = 10.dp))
+        }
+        PadSlider(
+            value = seconds, valueRange = Prefs.RA_BADGE_MIN.toFloat()..Prefs.RA_BADGE_MAX.toFloat(), step = 1f,
+            steps = Prefs.RA_BADGE_MAX - Prefs.RA_BADGE_MIN - 1,
+            onValueChange = { seconds = kotlin.math.round(it) }, onValueChangeFinished = { prefs.raBadgeSeconds = seconds.toInt() },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        // The example on its own line (as wide as the real badge), then the note and the button under it.
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF2A2F36)).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.widthIn(max = 340.dp).fillMaxWidth()) {
+                val shape = RoundedCornerShape(14.dp)
+                Row(
+                    Modifier.fillMaxWidth().clip(shape).background(Color(0xF014181D)).border(2.dp, AchGold, shape).padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(46.dp).clip(RoundedCornerShape(9.dp)).background(AchGoldSoft), contentAlignment = Alignment.Center) {
+                        Text("🏆", fontSize = 20.sp, color = AchGold)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("ACHIEVEMENT UNLOCKED", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = AchGold, letterSpacing = 0.8.sp, maxLines = 1)
+                        Text(EXAMPLE_TITLE, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(EXAMPLE_LINE, fontSize = 11.sp, color = Color(0xFFA3ADB8), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text("10 pts", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = AchGold, modifier = Modifier.padding(start = 8.dp))
+                }
+                Box(Modifier.padding(top = 7.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF454C55))) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(left.value).background(AchGold))
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("An example, not a real unlock. The gold bar runs down while it's on screen.", fontSize = 11.5.sp, color = Color(0xFFC5CDD6), lineHeight = 14.sp, maxLines = 2, modifier = Modifier.weight(1f))
+                PanelBtn("Show example", null, true) {
+                    playId++
+                    showExampleBadge(act, seconds.toInt())
+                }
+            }
+        }
+    }
+}
+
+private const val EXAMPLE_TITLE = "Example badge"
+private const val EXAMPLE_LINE = "How long badges stay on screen"
+
+/** Also puts the example over the game's screen (the top screen on the Thor), the way a real unlock shows. */
+private fun showExampleBadge(act: MainActivity, seconds: Int) {
+    val unlock = io.github.hiramrg.delphis.core.RetroAchievements.Unlock(0, 0, "", EXAMPLE_TITLE, EXAMPLE_LINE, 10, "", "")
+    val roles = io.github.hiramrg.delphis.platform.DeviceInfo.screenRoles(act, act.prefs.swapScreens)
+    val display = if (roles.bottomDisplayId != null) roles.topDisplayId else @Suppress("DEPRECATION") act.windowManager.defaultDisplay.displayId
+    io.github.hiramrg.delphis.platform.DolphinExitService.showAchievement(Achievements.Popup(unlock, null, null), null, display, seconds * 1000L)
 }

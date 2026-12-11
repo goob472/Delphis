@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import io.github.hiramrg.delphis.ui.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -171,10 +171,11 @@ fun ControlBadge(control: ThorControl, size: Dp) {
     val BadgeBlue = controlColor(control)
     when {
         // Solid coloured circles like the mockup's face buttons.
-        face != null -> Box(
-            Modifier.size(size).clip(CircleShape).background(face).border(1.5.dp, face.copy(alpha = 0.6f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) { Text(control.shortLabel, color = Color(0xFF0B0F18), fontWeight = FontWeight.Bold, fontSize = (size.value * 0.5f).sp) }
+        face != null -> Canvas(Modifier.size(size)) {
+            drawCircle(face)
+            drawCircle(face.copy(alpha = 0.6f), this.size.minDimension / 2f - 0.75.dp.toPx(), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+            drawCenteredGlyph(control.padLabel, this.size.width / 2f, this.size.height / 2f, (size.value * 0.5f).sp.toPx(), Color(0xFF0B0F18))
+        }
 
         control == LEFT_STICK || control == RIGHT_STICK || control == L3 || control == R3 -> Box(Modifier.size(size), contentAlignment = Alignment.Center) {
             val click = control == L3 || control == R3
@@ -198,7 +199,7 @@ fun ControlBadge(control: ThorControl, size: Dp) {
         }
 
         else -> {
-            val label = when (control) { START -> "Start"; SELECT -> "Select"; MOTION -> "Tilt"; else -> control.shortLabel }
+            val label = when (control) { START -> "Start"; SELECT -> "Select"; MOTION -> "Tilt"; else -> control.padLabel }
             Box(
                 Modifier.height(size).widthIn(min = size * 1.2f).clip(RoundedCornerShape(size / 3))
                     .background(BadgeFill).border(1.5.dp, BadgeBlue, RoundedCornerShape(size / 3)).padding(horizontal = 5.dp),

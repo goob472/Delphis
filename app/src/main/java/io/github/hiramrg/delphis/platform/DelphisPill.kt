@@ -17,13 +17,14 @@ import io.github.hiramrg.delphis.R
 
 /**
  * One screen (phones, tablets): the Delphis pill at the top centre of the game, the one spot Dolphin's
- * touch buttons never use. The full pill (icon · "Delphis menu" · ⊖ + Start · controller) shows for
- * [FULL_MS], then it shrinks to a small icon at the chosen opacity. A tap opens Delphis' in-game menu.
+ * touch buttons never use. The full pill ("Open Delphis' menu" over "Press the Home button, or − and + at the same
+ * time", with a countdown line) shows for [FULL_MS], then it shrinks to a small icon at the chosen opacity. A tap opens
+ * Delphis' in-game menu.
  * Achievement badges replace it while they show (see [hold]).
  */
 class DelphisPill(private val service: AccessibilityService, private val onTap: () -> Unit) {
     companion object {
-        const val FULL_MS = 3_000L
+        const val FULL_MS = 5_000L
         private const val ACCENT = 0xFF34BEED.toInt()
         private const val ACCENT_DARK = 0xFF0A2533.toInt()
     }
@@ -31,6 +32,7 @@ class DelphisPill(private val service: AccessibilityService, private val onTap: 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private var root: FrameLayout? = null
     private var full: View? = null
+    private var countdown: View? = null
     private var small: View? = null
     private var wm: WindowManager? = null
     private var opacity = 0.6f
@@ -42,16 +44,18 @@ class DelphisPill(private val service: AccessibilityService, private val onTap: 
     val showing: Boolean get() = root != null
 
     /** Puts the pill up for a game: full first when [showFull], then small at [opacityPercent]. */
-    fun start(showFull: Boolean, opacityPercent: Int, controller: String, shortcut: String) {
+    fun start(showFull: Boolean, opacityPercent: Int, controller: String, shortcut: String): Boolean {
         stop()
         opacity = opacityPercent / 100f
-        runCatching { attach(controller, shortcut) }.onFailure { CrashLog.event("Delphis pill failed: ${it.message}"); return }
-        if (showFull) {
-            full?.visibility = View.VISIBLE; small?.visibility = View.GONE
-            handler.postDelayed({ shrink() }, FULL_MS)
-        } else shrink()
+        runCatching { attach(controller, shortcut) }.onFailure { CrashLog.event("Delphis pill failed: ${it.javaClass.simpleName} ${it.message}"); return false }
+        // The full pill waits until the game is actually on screen (the game takes a while to load).
+        pendingFull = showFull
+        if (showFull) { full?.visibility = View.VISIBLE; small?.visibility = View.GONE } else shrink()
+        visible = false
         apply()
+        return true
     }
+    private var pendingFull = false
 
     private fun shrink() {
         full?.visibility = View.GONE
@@ -69,13 +73,24 @@ class DelphisPill(private val service: AccessibilityService, private val onTap: 
     }
     private val release = Runnable { held = false; apply() }
 
-    private fun apply() { root?.visibility = if (visible && !held) View.VISIBLE else View.GONE }
+    private fun apply() {
+        val on = visible && !held
+        root?.visibility = if (on) View.VISIBLE else View.GONE
+        if (on && pendingFull) {
+            pendingFull = false
+            handler.postDelayed({ shrink() }, FULL_MS)
+            // The line under the text runs down while the full pill shows.
+            countdown?.let { v -> v.pivotX = 0f; v.scaleX = 1f; v.animate().scaleX(0f).setDuration(FULL_MS).setInterpolator(android.view.animation.LinearInterpolator()).start() }
+        }
+    }
 
     fun stop() {
+        if (root != null) CrashLog.event("pill removed")
         handler.removeCallbacksAndMessages(null)
         held = false
         root?.let { v -> runCatching { wm?.removeView(v) } }
-        root = null; full = null; small = null
+        countdown?.animate()?.cancel()
+        root = null; full = null; small = null; countdown = null
     }
 
     private fun attach(controller: String, shortcut: String) {
@@ -93,19 +108,33 @@ class DelphisPill(private val service: AccessibilityService, private val onTap: 
         }
         fun glass(stroke: Int) = GradientDrawable().apply { cornerRadius = dp(19f).toFloat(); setColor(0xC014171B.toInt()); setStroke(dp(1.5f), stroke) }
         fun text(t: String, size: Float, bold: Boolean, alpha: Float = 1f) = TextView(ctx).apply {
-            text = t; textSize = size; setTextColor(Color.WHITE); this.alpha = alpha; maxLines = 1
+            text = io.github.hiramrg.delphis.ui.plainText(t); textSize = size; setTextColor(Color.WHITE); this.alpha = alpha; maxLines = 1
             if (bold) typeface = Typeface.DEFAULT_BOLD
         }
 
+        // Two lines: "Open Delphis' menu" over the buttons to press, and a countdown line underneath.
+        val bar = View(ctx).apply { background = GradientDrawable().apply { cornerRadius = dp(1.5f).toFloat(); setColor(ACCENT) } }
         val fullPill = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             background = glass(ACCENT)
-            setPadding(dp(5f), dp(5f), dp(14f), dp(5f))
-            addView(icon(28f, ACCENT_DARK, ACCENT))
-            addView(text("Delphis menu", 12.5f, true).apply { setPadding(dp(9f), 0, 0, 0) })
-            addView(text(shortcut, 11.5f, true, 0.85f).apply { setPadding(dp(9f), 0, 0, 0) })
-            addView(View(ctx).apply { setBackgroundColor(0x40FFFFFF) }, LinearLayout.LayoutParams(dp(1f), dp(18f)).apply { marginStart = dp(9f); marginEnd = dp(9f) })
-            addView(text(controller, 11.5f, false, 0.85f))
+            setPadding(dp(6f), dp(6f), dp(16f), dp(5f))
+            val top = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(icon(34f, ACCENT_DARK, ACCENT))
+                addView(LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10f), 0, 0, 0)
+                    addView(text("Open Delphis' menu", 13.5f, true))
+                    addView(text(shortcut, 12f, true, 0.85f))
+                })
+            }
+            addView(top)
+            // The line spans the text (it starts under it, past the icon).
+            val track = FrameLayout(ctx).apply {
+                background = GradientDrawable().apply { cornerRadius = dp(1.5f).toFloat(); setColor(0x2EFFFFFF) }
+                addView(bar, FrameLayout.LayoutParams(-1, -1))
+            }
+            addView(track, LinearLayout.LayoutParams(-1, dp(3f)).apply { topMargin = dp(5f); marginStart = dp(44f) })
         }
         val smallPill = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER
@@ -127,6 +156,6 @@ class DelphisPill(private val service: AccessibilityService, private val onTap: 
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(4f) }
         manager.addView(frame, params)
-        wm = manager; root = frame; full = fullPill; small = smallPill
+        wm = manager; root = frame; full = fullPill; small = smallPill; countdown = bar
     }
 }

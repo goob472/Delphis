@@ -9,7 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Text
+import io.github.hiramrg.delphis.ui.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,7 +62,7 @@ fun withOrangeTags(text: String, orange: Color = ExperimentalOrange): androidx.c
     }
 
 /** Colour of each Thor control in the legend and badges. */
-fun controlColor(c: ThorControl): Color = when (c) {
+fun controlColor(c: ThorControl): Color = PadGlyphs.badgeColor(c) ?: when (c) {
     ThorControl.FACE_EAST -> Glow.Red
     ThorControl.FACE_SOUTH -> Glow.Amber
     ThorControl.FACE_NORTH -> Glow.Sky

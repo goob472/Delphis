@@ -6,12 +6,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import io.github.hiramrg.delphis.ui.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -21,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Star
 import io.github.hiramrg.delphis.core.GameScreen
 import io.github.hiramrg.delphis.core.GameScreen.Choice
 import io.github.hiramrg.delphis.core.GameScreen.Fill
@@ -143,139 +145,236 @@ fun screenStep(c: Choice, delta: Int): Choice {
     return all[(i + delta).coerceIn(0, all.lastIndex)]
 }
 
-/** The look the D-pad lands on from [l]: ◀ ▶ = ±1, ▲ ▼ = ±3 (the grid is 3 wide). */
+/** The look the D-pad lands on from [l]: left / right = ±1, up / down = ±2 (the list is 2 wide). */
 fun lookStep(l: io.github.hiramrg.delphis.core.Looks.Look, delta: Int): io.github.hiramrg.delphis.core.Looks.Look {
     val all = io.github.hiramrg.delphis.core.Looks.Look.entries
     return all[(l.ordinal + delta).coerceIn(0, all.lastIndex)]
 }
 
 /**
- * The Picture panel, on the page (not a pop-up, so the gamepad keeps working): two tabs, ▭ Screen (GameCube)
- * and ✦ Look, switched with L1 / R1. Screen: Ⓨ = 4:3 / 16:9, ◀ ▶ = card. Look: the D-pad moves on the grid.
- * Ⓐ Done, Ⓑ Cancel. Keys are handled by the page. [choice] null = no Screen tab; [look] null = no Look tab.
+ * The Picture panel on the game page (a pop-up over the page, so the gamepad keeps working): the same
+ * [PictureChoices] list as the in-game menu, with Cancel and Done. Keys are handled by the page.
+ * [choice] null = no Screen tab; [look] null = no Look tab; [res] null = no Sharpness tab.
  */
 @Composable
 fun BoxScope.PicturePanel(
     gameTitle: String, tab: Int, onTab: (Int) -> Unit,
-    choice: Choice?, gameId: String?, useHack: Boolean, colour: Int, onPick: (Choice) -> Unit,
+    choice: Choice?, gameId: String?, useHack: Boolean, @Suppress("UNUSED_PARAMETER") colour: Int, onPick: (Choice) -> Unit,
     look: io.github.hiramrg.delphis.core.Looks.Look?, onLook: (io.github.hiramrg.delphis.core.Looks.Look) -> Unit,
-    onCancel: () -> Unit, onDone: () -> Unit, doneLabel: String = "Done", note: String? = null, compact: Boolean = false,
+    onCancel: () -> Unit, onDone: () -> Unit, doneLabel: String = "Done",
+    res: io.github.hiramrg.delphis.core.Resolution.Level? = null, onRes: (io.github.hiramrg.delphis.core.Resolution.Level) -> Unit = {},
+    advice: io.github.hiramrg.delphis.platform.DeviceInfo.ResolutionAdvice? = null,
+    /** Show the controller buttons. */
+    keys: Boolean = true,
+    /** Where the D-pad's glow is (null = on the picked one): the D-pad moves it, [pickKey] picks. */
+    lookCursor: io.github.hiramrg.delphis.core.Looks.Look? = null,
+    resCursor: io.github.hiramrg.delphis.core.Resolution.Level? = null,
+    pickKey: String = "A",
 ) {
-    val c = LocalWii.current
     Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.6f)).clickable(onClick = onCancel))
-    val showLook = look != null && (tab == 1 || choice == null)
+    val tabs = pictureTabs(choice != null, look != null, res != null)
+    val shown = if (tab in tabs) tab else tabs.first()
+    val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480
     PopupPanel(
-        "Picture · $gameTitle",
-        if (showLook) "Look · how should the picture look?" else if (choice!!.shape == Shape.WIDE) "Screen · 16:9: stretch it or show more of the world?" else "Screen · 4:3: what goes in the sides?",
-        Modifier.align(if (compact) Alignment.TopCenter else Alignment.Center).padding(top = if (compact) 6.dp else 0.dp)
-            .fillMaxWidth(if (compact) 0.97f else 0.9f).clickable(enabled = false) {},
-        corner = if (choice != null && look != null) ({
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!compact) KeyIcon("L1")
-                Segmented(listOf(0 to "▭ Screen", 1 to "✦ Look"), if (showLook) 1 else 0, onTab)
-                if (!compact) KeyIcon("R1")
-            }
-        }) else null,
+        "Picture · $gameTitle", "Picture",
+        Modifier.align(Alignment.Center).fillMaxWidth(0.9f).clickable(enabled = false) {},
         buttons = {
-            if (note != null) Text(note, fontSize = 11.sp, color = c.textDim, modifier = Modifier.weight(1f), lineHeight = 14.sp)
-            else if (!compact) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                KeyIcon(if (showLook) "DPAD" else "DPAD_LR"); Text("Choose", fontSize = 12.sp, color = c.textDim)
-            }
-            PanelBtn("Cancel", if (compact) null else "B", false, onClick = onCancel)
-            PanelBtn(doneLabel, if (compact) null else "A", true, onClick = onDone)
+            if (keys && !PadGlyphs.touch) HintText(pictureHint(tabs, shown, pickKey), fontSize = 11.sp, color = LocalWii.current.textDim, modifier = Modifier.weight(1f))
+            else Spacer(Modifier.weight(1f))
+            PanelBtn("Cancel", if (keys) "B" else null, false, onClick = onCancel)
+            PanelBtn(doneLabel, if (keys) "⊕" else null, true, onClick = onDone)
         },
     ) {
-        // One frame for both tabs: the same sub-line and a content area of fixed height, so switching
-        // tabs doesn't make anything jump. Screen's cards fill it in one row, Look's six in two rows.
-        val area = if (compact) 150.dp else 190.dp
-        Row(Modifier.fillMaxWidth().height(30.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!showLook) {
-                CapsLabel(if (choice!!.shape == Shape.WIDE) "16:9 fill" else "Sides · change right away", Modifier.weight(1f))
-                Segmented(listOf(Shape.STANDARD to "4:3", Shape.WIDE to "16:9"), choice.shape, { onPick(choice.copy(shape = it)) })
-                if (!compact) KeyIcon("Y")
-            } else {
-                CapsLabel("Applies when the game starts", Modifier.weight(1f))
-                if (!compact) Text("Only the final picture: same game speed", fontSize = 11.sp, color = c.textDim, maxLines = 1)
+        PictureChoices(
+            tabs, shown, onTab, choice, gameId, useHack, onPick, look, lookCursor, onLook, res, resCursor, onRes, advice,
+            keys = keys && !PadGlyphs.touch, status = pictureExplain(shown, choice, advice), shapeKey = if (keys && !PadGlyphs.touch) "X" else null,
+            modifier = Modifier.fillMaxWidth().height(if (short) 190.dp else 230.dp),
+        )
+    }
+}
+
+/** The controls line for the Picture choices: "✚ Move   Ⓐ Pick   L2 R2 Look / Sharpness". */
+fun pictureHint(tabs: List<Int>, shown: Int, pickKey: String): String {
+    val move = if (shown == 0) "✚ Choose" else "✚ Move   ${glyph(pickKey)} Pick"
+    return if (tabs.size > 1) "$move   L2 R2 " + tabs.joinToString(" / ") { pictureTabName(it) } else move
+}
+
+fun pictureTabName(t: Int) = when (t) { 0 -> "Screen"; 1 -> "Look"; else -> "Sharpness" }
+
+/** The status line when nothing changed: what the tab's tags mean. */
+fun pictureExplain(shown: Int, choice: Choice?, advice: io.github.hiramrg.delphis.platform.DeviceInfo.ResolutionAdvice?): String = when (shown) {
+    1 -> "The picture's style. Tags: extra battery use."
+    2 -> if (advice != null) "How sharp the picture is. Best suits this device." else "How sharp the picture is."
+    else -> if (choice?.shape == Shape.WIDE) "How to fill 16:9." else "What goes in the sides of 4:3."
+}
+
+/** A look's few words, short enough for the narrowest list. */
+fun lookShort(l: io.github.hiramrg.delphis.core.Looks.Look) = when (l) {
+    io.github.hiramrg.delphis.core.Looks.Look.ORIGINAL -> "No filter"
+    io.github.hiramrg.delphis.core.Looks.Look.SHARP -> "Crisper edges"
+    io.github.hiramrg.delphis.core.Looks.Look.VIVID -> "Richer colours"
+    io.github.hiramrg.delphis.core.Looks.Look.SCANLINES -> "Old TV lines"
+    io.github.hiramrg.delphis.core.Looks.Look.CRT -> "Old TV glow"
+    io.github.hiramrg.delphis.core.Looks.Look.SOFT -> "Smoother edges"
+}
+
+/** A sharpness level's name and few words: "2×" / "720p". */
+fun resName(l: io.github.hiramrg.delphis.core.Resolution.Level) = l.short
+fun resShort(l: io.github.hiramrg.delphis.core.Resolution.Level) = when (l) {
+    io.github.hiramrg.delphis.core.Resolution.Level.DOLPHIN -> "Dolphin's setting"
+    io.github.hiramrg.delphis.core.Resolution.Level.X1 -> "480p · original"
+    else -> l.label.substringAfter("· ")
+}
+
+private class OptTag(val text: String, val fg: Color, val bg: Color, val star: Boolean = false)
+
+private fun lookTag(l: io.github.hiramrg.delphis.core.Looks.Look): OptTag? = when (l.cost) {
+    io.github.hiramrg.delphis.core.Looks.Cost.LIGHT -> OptTag("Light", Color(0xFF7FE0A0), Color(0xFF1F3B2A))
+    io.github.hiramrg.delphis.core.Looks.Cost.MEDIUM -> OptTag("Medium", Color(0xFFF5C26B), Color(0xFF3D331A))
+    else -> null
+}
+
+private fun resTag(l: io.github.hiramrg.delphis.core.Resolution.Level, recommended: Int?): OptTag? = when (recommended?.let { io.github.hiramrg.delphis.core.Resolution.fit(l, it) }) {
+    io.github.hiramrg.delphis.core.Resolution.Fit.RECOMMENDED -> OptTag("Best", Color(0xFF8FD8FF), Color(0xFF1E4A63), star = true)
+    io.github.hiramrg.delphis.core.Resolution.Fit.MAYBE -> OptTag("Slower", Color(0xFFF5C26B), Color(0xFF3D331A))
+    io.github.hiramrg.delphis.core.Resolution.Fit.SLOW -> OptTag("Too slow", Color(0xFFFF9A9A), Color(0xFF3D1F1F))
+    io.github.hiramrg.delphis.core.Resolution.Fit.FAST -> OptTag("Faster", Color(0xFF7FE0A0), Color(0xFF1F3B2A))
+    null -> null
+}
+
+/** The shortest an option row may be (name and its few words, one line each). */
+private val MIN_ROW = 32.dp
+/** The shortest a row may be with just the name. */
+private val MIN_ROW_BRIEF = 19.dp
+
+/**
+ * The Picture choices as a plain list (no pictures), the same on the game page, the one-screen menu and the
+ * Thor's bottom screen: the Screen / Look / Sharpness toggle on top (L2 / R2 with a controller), two columns
+ * of three rows, each with a name, a few words and its tag, then one status line. The rows share the height
+ * they're given, so nothing moves between tabs.
+ */
+@Composable
+fun PictureChoices(
+    tabs: List<Int>, shown: Int, onTab: (Int) -> Unit,
+    choice: Choice?, gameId: String?, useHack: Boolean, onPick: (Choice) -> Unit,
+    look: io.github.hiramrg.delphis.core.Looks.Look?, lookCursor: io.github.hiramrg.delphis.core.Looks.Look?, onLook: (io.github.hiramrg.delphis.core.Looks.Look) -> Unit,
+    res: io.github.hiramrg.delphis.core.Resolution.Level?, resCursor: io.github.hiramrg.delphis.core.Resolution.Level?, onRes: (io.github.hiramrg.delphis.core.Resolution.Level) -> Unit,
+    advice: io.github.hiramrg.delphis.platform.DeviceInfo.ResolutionAdvice?,
+    keys: Boolean, status: String, statusWarn: Boolean = false, modifier: Modifier = Modifier,
+    /** The key that switches 4:3 / 16:9 on the Screen tab (null = none shown). */
+    shapeKey: String? = null,
+    /** How many columns the list uses (2, or 3 when it's too short for three rows): the D-pad's up / down step. */
+    onColumns: (Int) -> Unit = {},
+) {
+    val c = LocalWii.current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (tabs.size > 1) Row(Modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+            if (keys) KeyIcon("L2")
+            Segmented(tabs.map { it to pictureTabName(it) }, shown, onTab, height = 28.dp)
+            if (keys) KeyIcon("R2")
+        }
+        // Each cell: (name, few words, tag, picked, cursor, action). Null = an empty cell.
+        class Cell(val name: String, val sub: String, val tag: OptTag?, val on: Boolean, val cursor: Boolean, val onClick: () -> Unit)
+        val cells: List<Cell?> = when (shown) {
+            1 -> io.github.hiramrg.delphis.core.Looks.Look.entries.map { l -> Cell(l.label, lookShort(l), lookTag(l), l == look, l == (lookCursor ?: look), { onLook(l) }) }
+            2 -> io.github.hiramrg.delphis.core.Resolution.Level.entries.map { l -> Cell(resName(l), resShort(l), resTag(l, advice?.scale), l == res, l == (resCursor ?: res), { onRes(l) }) }
+            else -> {
+                val ch = choice!!
+                val patch = io.github.hiramrg.delphis.core.WidescreenPatches.forGame(gameId) != null
+                val opts = if (ch.shape == Shape.WIDE) listOf(
+                    Cell("More of the world", when { patch -> "Game patch"; useHack -> "Widescreen hack"; else -> "Stretches (hack off)" }, null, ch.fill == Fill.WORLD, false, { onPick(ch.copy(fill = Fill.WORLD)) }),
+                    Cell("Stretch", "Everything wider", null, ch.fill == Fill.STRETCH, false, { onPick(ch.copy(fill = Fill.STRETCH)) }),
+                ) else listOf(
+                    Cell(Sides.BLACK.label, "Like the original", null, ch.sides == Sides.BLACK, false, { onPick(ch.copy(sides = Sides.BLACK)) }),
+                    Cell(Sides.PATTERN.label, "A calm pattern", null, ch.sides == Sides.PATTERN, false, { onPick(ch.copy(sides = Sides.PATTERN)) }),
+                    Cell(Sides.COLOUR.label, "From the cover", null, ch.sides == Sides.COLOUR, false, { onPick(ch.copy(sides = Sides.COLOUR)) }),
+                )
+                opts
             }
         }
-        if (!showLook) {
-            BoxWithConstraints(Modifier.fillMaxWidth().height(area)) {
-                val w = (maxWidth - 16.dp) / 3
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ScreenChoices(choice!!, gameId, useHack, colour, w, showSub = !compact, cardH = area, onPick = onPick) }
-            }
-        } else {
-            Column(Modifier.fillMaxWidth().height(area), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                io.github.hiramrg.delphis.core.Looks.Look.entries.chunked(3).forEach { row ->
-                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { l -> LookCard(l, l == look, Modifier.weight(1f).fillMaxHeight()) { onLook(l) } }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+        // Three rows of two. A short panel (a phone) drops the few words under each name; only when even
+        // that doesn't fit, two rows of three.
+        val brief = maxHeight < MIN_ROW * 3 + 12.dp
+        val cols = if (maxHeight >= MIN_ROW_BRIEF * 3 + 12.dp) 2 else 3
+        androidx.compose.runtime.SideEffect { onColumns(cols) }
+        val rows = (6 + cols - 1) / cols
+        // The Screen tab: the shape switch on the first row, its options after it.
+        val laid: List<Cell?> = if (shown == 0) List(cols) { null } + cells else cells
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (r in 0 until rows) Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (shown == 0 && r == 0) {
+                    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Shape", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = c.text)
+                        ShapeSwitch(choice!!.shape, { onPick(choice.copy(shape = it)) })
+                        if (shapeKey != null) KeyIcon(shapeKey)
                     }
+                } else for (col in 0 until cols) {
+                    val cell = laid.getOrNull(r * cols + col)
+                    if (cell == null) Spacer(Modifier.weight(1f))
+                    else OptionCell(cell.name, if (brief) null else cell.sub, cell.tag, cell.on, cell.cursor, Modifier.weight(1f).fillMaxHeight(), cell.onClick)
                 }
             }
         }
+        }
+        Text(
+            status, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 2, color = if (statusWarn) Color(0xFFF5C26B) else c.textDim,
+            onTextLayout = { TextFit.check(status, it) },
+        )
     }
 }
 
 @Composable
-private fun LookCard(l: io.github.hiramrg.delphis.core.Looks.Look, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun OptionCell(name: String, sub: String?, tag: OptTag?, on: Boolean, cursor: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = LocalWii.current
     val shape = RoundedCornerShape(12.dp)
-    Column(
-        modifier.focusRing(shape).clip(shape).background(if (on) (if (c.dark) Color(0xFF173444) else c.accentSoft) else (if (c.dark) Color(0xFF20252B) else c.card))
-            .border(if (on) 3.dp else 2.dp, if (on) Sel else c.cardBorder, shape).clickable(onClick = onClick).padding(6.dp),
-    ) {
-        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(7.dp))) { LookPreview(l) }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(l.label, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-            if (on) Text("✓", fontSize = 12.sp, fontWeight = FontWeight.Black, color = Color(0xFF6BCB77))
-            Spacer(Modifier.weight(1f))
-            when (l.cost) {
-                io.github.hiramrg.delphis.core.Looks.Cost.LIGHT -> CostTag("⚡ Light", Color(0xFF6BCB77), Color(0xFF1F3B2A))
-                io.github.hiramrg.delphis.core.Looks.Cost.MEDIUM -> CostTag("⚡⚡ Medium", Color(0xFFF5C542), Color(0xFF3D331A))
-                else -> {}
-            }
-        }
-    }
-}
-
-@Composable
-private fun CostTag(text: String, fg: Color, bg: Color) {
-    Text(text, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = fg, maxLines = 1, softWrap = false,
-        modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(bg).padding(horizontal = 5.dp, vertical = 1.dp))
-}
-
-/** A drawn scene (sky, hills, a red car) showing roughly what each look does. Not real shader output. */
-@Composable
-private fun LookPreview(l: io.github.hiramrg.delphis.core.Looks.Look) {
-    val vivid = l == io.github.hiramrg.delphis.core.Looks.Look.VIVID
-    Canvas(Modifier.fillMaxSize().then(if (l == io.github.hiramrg.delphis.core.Looks.Look.SOFT) Modifier.blur(0.8.dp) else Modifier)) {
-        val w = size.width; val h = size.height
-        val sky = if (vivid) listOf(Color(0xFF2E8BFF), Color(0xFF9FDCFF)) else listOf(Color(0xFF5AA9FF), Color(0xFFBFE6FF))
-        drawRect(Brush.verticalGradient(sky))
-        drawCircle(if (vivid) Color(0xFFFFD640) else Color(0xFFFFE27A), h * 0.1f, Offset(w * 0.8f, h * 0.22f))
-        val hill = androidx.compose.ui.graphics.Path().apply {
-            moveTo(0f, h * 0.68f); lineTo(w * 0.2f, h * 0.42f); lineTo(w * 0.34f, h * 0.6f); lineTo(w * 0.5f, h * 0.34f)
-            lineTo(w * 0.7f, h * 0.64f); lineTo(w * 0.85f, h * 0.48f); lineTo(w, h * 0.66f); lineTo(w, h); lineTo(0f, h); close()
-        }
-        drawPath(hill, if (vivid) Color(0xFF4FA03A) else Color(0xFF6B8F5E))
-        drawRect(if (vivid) Color(0xFF2FB52A) else Color(0xFF4F9A3A), Offset(0f, h * 0.78f), Size(w, h * 0.22f))
-        val car = Color(if (vivid) 0xFFF03A1E else 0xFFD8442C)
-        drawRoundRect(car, Offset(w * 0.44f, h * 0.68f), Size(w * 0.12f, h * 0.14f), CornerRadius(3f))
-        if (l == io.github.hiramrg.delphis.core.Looks.Look.SHARP) drawRoundRect(Color(0xFF3A120A), Offset(w * 0.44f, h * 0.68f), Size(w * 0.12f, h * 0.14f), CornerRadius(3f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f))
-        if (l == io.github.hiramrg.delphis.core.Looks.Look.SCANLINES || l == io.github.hiramrg.delphis.core.Looks.Look.CRT) { var y = 0f; while (y < h) { drawRect(Color.Black.copy(alpha = 0.3f), Offset(0f, y), Size(w, 1.2f)); y += 3.5f } }
-        if (l == io.github.hiramrg.delphis.core.Looks.Look.CRT) drawRect(Brush.radialGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)), center = Offset(w / 2, h / 2), radius = w * 0.65f))
-    }
-}
-
-@Composable
-private fun PanelButton(label: String, key: String, primary: Boolean, onClick: () -> Unit) {
-    val c = LocalWii.current
-    val shape = RoundedCornerShape(50)
+    val green = Color(0xFF6BCB77)
     Row(
-        Modifier.height(40.dp).clip(shape).background(if (primary) Sel else c.card).border(2.dp, if (primary) Sel else c.cardBorder, shape)
-            .clickable(onClick = onClick).padding(horizontal = 18.dp),
+        modifier
+            .then(if (cursor) Modifier.shadow(8.dp, shape, ambientColor = Sel, spotColor = Sel) else Modifier)
+            .focusRing(shape).clip(shape)
+            .background(if (on) (if (c.dark) Color(0xFF203A2B) else Color(0xFFE3F4E7)) else (if (c.dark) Color(0xFF2A3038) else c.card))
+            .border(2.dp, if (cursor) Sel else if (on) green.copy(alpha = 0.7f) else c.cardBorder, shape)
+            .clickable(onClick = onClick).padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold, color = if (primary) Color(0xFF0A2533) else c.text, maxLines = 1)
-        KeyIcon(key, if (primary) Color(0xFF0A2533).copy(alpha = 0.75f) else c.textDim)
+        // A round mark: empty, or green with a tick for the picked option.
+        Canvas(Modifier.size(16.dp)) {
+            val r = size.minDimension / 2f
+            if (on) {
+                drawCircle(green, r)
+                val p = androidx.compose.ui.graphics.Path().apply { moveTo(r * 0.5f, r * 1.02f); lineTo(r * 0.86f, r * 1.38f); lineTo(r * 1.5f, r * 0.66f) }
+                drawPath(p, Color(0xFF0E2416), style = androidx.compose.ui.graphics.drawscope.Stroke(r * 0.28f, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            } else drawCircle(c.textDim, r - 1.dp.toPx(), style = androidx.compose.ui.graphics.drawscope.Stroke(1.6.dp.toPx()))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+            Text(name, fontSize = 12.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.ExtraBold, color = c.text, maxLines = 1, onTextLayout = { TextFit.check(name, it) })
+            if (sub != null) Text(sub, fontSize = 10.sp, lineHeight = 12.sp, color = c.textDim, maxLines = 1, onTextLayout = { TextFit.check(sub, it) })
+        }
+        if (tag != null) Row(
+            Modifier.clip(RoundedCornerShape(7.dp)).background(tag.bg).padding(horizontal = 5.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (tag.star) androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Star, null, tint = tag.fg, modifier = Modifier.size(10.dp))
+            Text(tag.text, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = tag.fg, maxLines = 1, softWrap = false)
+        }
     }
+}
+
+/** The glyph HintText turns into the controller's button icon. */
+private fun glyph(key: String) = when (key) { "A" -> "Ⓐ"; "B" -> "Ⓑ"; "X" -> "Ⓧ"; "Y" -> "Ⓨ"; else -> key }
+
+/** The in-game Picture panel's choices: whether something changed, and what "Next time" / "Apply & restart" do. */
+class PictureInGame(val changed: Boolean, val autosave: Boolean, val onNextTime: () -> Unit, val onApply: () -> Unit)
+
+/** The Picture panel's tabs that apply: 0 Screen (GameCube), 1 Look, 2 Resolution. */
+fun pictureTabs(screen: Boolean, look: Boolean, res: Boolean): List<Int> =
+    listOfNotNull(0.takeIf { screen }, 1.takeIf { look }, 2.takeIf { res }).ifEmpty { listOf(0) }
+
+/** Why Delphis suggests the level it does, in one or two short sentences. */
+fun resolutionWhy(a: io.github.hiramrg.delphis.platform.DeviceInfo.ResolutionAdvice): String {
+    val level = io.github.hiramrg.delphis.core.Resolution.forScale(a.scale).short
+    val chip = if (a.known && a.chip != null) "${a.chip} chip, " else ""
+    return "Sharper pictures work the graphics chip harder. For your ${a.device} (${chip}${a.screen} screen) Delphis suggests $level" +
+        (if (a.known) "" else ", a guess since it doesn't know this chip") + ". If the game stutters or gets hot, go one step down."
 }

@@ -32,14 +32,16 @@ fun DiagnosticsScreen(act: MainActivity) {
     val live = remember { mutableStateListOf<String>() }
     val capture = remember { InputCapture() }
     var report by remember { mutableStateOf("Collecting…") }
+    // What Copy / Share send: the same report with account names, keys and folder links hidden.
+    var shareText by remember { mutableStateOf("Collecting…") }
 
     val copyReport = {
-        act.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Delphis report", report))
-        Notices.done(act, "Report copied")
+        act.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Delphis report", shareText))
+        Notices.done(act, "Report copied", "Account names, keys and folder links are hidden.")
     }
     val shareReport = {
         act.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"; putExtra(Intent.EXTRA_TEXT, report)
+            type = "text/plain"; putExtra(Intent.EXTRA_TEXT, shareText)
         }, "Share report"))
     }
     DisposableEffect(Unit) {
@@ -64,6 +66,7 @@ fun DiagnosticsScreen(act: MainActivity) {
 
     LaunchedEffect(Unit) {
         report = withContext(Dispatchers.IO) { buildReport(act) }
+        shareText = withContext(Dispatchers.IO) { shareableReport(act, report) }
     }
 
     val c = LocalWii.current
@@ -116,15 +119,22 @@ fun DiagnosticsScreen(act: MainActivity) {
 private fun StatusRow(title: String, sub: String, ok: Boolean?) {
     val c = LocalWii.current
     SettingRow(title, sub) {
-        if (ok == true) Text("✓", fontSize = 15.sp, fontWeight = FontWeight.Black, color = c.green)
-        if (ok == false) Text("!", fontSize = 15.sp, fontWeight = FontWeight.Black, color = c.orange)
+        if (ok == true) Text("✓", fontSize = markSp(15f), lineHeight = markSp(15f), fontWeight = FontWeight.Black, color = c.green)
+        if (ok == false) Text("!", fontSize = markSp(15f), lineHeight = markSp(15f), fontWeight = FontWeight.Black, color = c.orange)
     }
 }
 
-private fun buildReport(act: MainActivity): String = buildString {
+/** The report as it leaves the device: account names, keys, folder links and paths hidden (see [ReportPrivacy]). */
+internal fun shareableReport(act: MainActivity, report: String): String {
+    val dolphinUser = runCatching { act.bridge.raStatus()?.user }.getOrNull()
+    return io.github.hiramrg.delphis.core.ReportPrivacy.sanitize(report, listOf(act.prefs.raUser, dolphinUser))
+}
+
+internal fun buildReport(act: MainActivity): String = buildString {
     val prefs = act.prefs
     val bridge = act.bridge
     appendLine("Delphis diagnostics")
+    appendLine("build: ${runCatching { act.updater.installedVersionCode() }.getOrDefault(0)} · ${io.github.hiramrg.delphis.platform.Updater.builtChannel(act)} · updates from ${prefs.updateChannel}")
     appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}")
     appendLine("dolphin package: ${bridge.installedPackage()}")
     appendLine("dolphin folder: ${prefs.dolphinTreeUri}")
@@ -134,7 +144,7 @@ private fun buildReport(act: MainActivity): String = buildString {
     appendLine(bridge.baseConfigStatus())
     val roles = DeviceInfo.screenRoles(act, prefs.swapScreens)
     appendLine("screens: top=${roles.topDisplayId} bottom=${roles.bottomDisplayId} · mode=${listOf("automatic", "one", "two")[prefs.screenMode]} · second screen=${DeviceInfo.hasSecondScreen(act)}")
-    if (roles.bottomDisplayId == null) appendLine("  one screen: pill=${prefs.pillShown} (${prefs.pillOpacity}%, full=${listOf("every start", "new games", "never")[prefs.pillFull]}), touch when no controller=${prefs.touchWhenNoController}, warn=${prefs.warnNoController}, controllers=${DeviceInfo.gamepads().map { it.name }}")
+    if (roles.bottomDisplayId == null) appendLine("  one screen: pill=${prefs.pillShown} (${prefs.pillOpacity}%, full=${listOf("every start", "once per game", "never")[prefs.pillFull]}), touch when no controller=${prefs.touchWhenNoController}, warn=${prefs.warnNoController}, controllers=${DeviceInfo.gamepads().map { it.name }}")
     // RetroAchievements: Dolphin earns them (its own settings), Delphis only reads the account.
     appendLine("retroachievements (Dolphin): ")
     appendLine(bridge.achievementSettings())
@@ -158,6 +168,16 @@ private fun buildReport(act: MainActivity): String = buildString {
     }
     appendLine("gyro aiming: left/right=${prefs.gyroHorizontal.name} speed=${prefs.gyroSensitivity}")
     appendLine("close-games helper: " + (if (io.github.hiramrg.delphis.platform.DolphinExitService.isEnabled(act)) "on" else "off"))
+    appendLine("automatic saves: when the screen turns off=${prefs.saveOnSleep}, low battery=${if (prefs.lowBatteryLevel > 0) "${prefs.lowBatteryLevel}%" else "off"} (timed saves removed)")
+    val dolphinCode = act.bridge.dolphinVersion()
+    appendLine(
+        "background saves (Dolphin's save button, Config/Hotkeys.ini): " + when (prefs.silentSaves(dolphinCode)) {
+            true -> "work with this Dolphin"; false -> "don't work with this Dolphin (needs Android hotkeys)"; null -> "not tried yet with this Dolphin"
+        } + " · Dolphin version code $dolphinCode · pad ${if (io.github.hiramrg.delphis.platform.DsuServer.listening) "being read" else "not being read"}",
+    )
+    val sleepLog = prefs.sleepSaveLog
+    appendLine("save when the screen turns off (test): " + if (sleepLog.isEmpty()) "not tried yet (close the device or press power during a game)" else "${sleepLog.count { it.contains("· SAVED ") }} of ${sleepLog.size} tries saved (newest first)")
+    sleepLog.forEach { appendLine("  $it") }
     appendLine("Dolphin's touch settings (Config/Dolphin.ini, read by Dolphin only when it starts):")
     appendLine(runCatching { bridge.dolphinTouchSettings() }.getOrNull() ?: "(couldn't read)")
     appendLine(io.github.hiramrg.delphis.platform.DsuServer.status())
@@ -165,6 +185,8 @@ private fun buildReport(act: MainActivity): String = buildString {
     appendLine(runCatching { bridge.dsuClientSettings() }.getOrNull() ?: "(couldn't read)")
     appendLine("events:")
     appendLine(io.github.hiramrg.delphis.platform.CrashLog.events() ?: "(none)")
+    appendLine("closing Delphis / Dolphin (last 12, kept apart from the events above):")
+    appendLine(io.github.hiramrg.delphis.platform.CrashLog.exits() ?: "(none yet)")
     appendLine("last crash / failed launch:")
     appendLine(io.github.hiramrg.delphis.platform.CrashLog.read() ?: "(none)")
     appendLine()

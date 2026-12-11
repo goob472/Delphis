@@ -24,13 +24,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import io.github.hiramrg.delphis.ui.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.alpha
 import io.github.hiramrg.delphis.platform.GameEntry
@@ -83,6 +84,8 @@ object MenuCompanion {
 }
 
 class MenuCompanionActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(TextCap.wrap(newBase))
+
     private var focusSink: View? = null
     private var lastBounce = 0L
 
@@ -294,7 +297,7 @@ private fun ControlsBar(act: MainActivity, g: GameEntry, preset: Preset?) {
             Text(
                 preset?.name ?: "Controls not chosen yet", fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false,
                 // A long name scrolls rather than getting cut.
-                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1200, repeatDelayMillis = 2000, velocity = 28.dp),
+                modifier = Modifier.scrollingLine(initialDelayMillis = 1200, repeatDelayMillis = 2000, velocity = 28.dp),
             )
             Text(if (preset != null) preset.controller.label + " · ✓ selected" else "Pick them on the game page", fontSize = 11.sp, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

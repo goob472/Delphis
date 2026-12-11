@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
+import io.github.hiramrg.delphis.ui.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -47,7 +47,7 @@ fun WhatsNewDialog(version: String, onDismiss: () -> Unit) {
     val c = LocalWii.current
     val focus = remember { FocusRequester() }
     val scroll = rememberScrollState()
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    ScaledDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         PopupPanel(
             "What's new" + if (version.isNotBlank()) " · version $version" else "", "What's new in Delphis",
             Modifier.width(480.dp).heightIn(max = 350.dp)
