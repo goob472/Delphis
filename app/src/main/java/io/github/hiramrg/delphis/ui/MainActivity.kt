@@ -1081,8 +1081,9 @@ class MainActivity : ComponentActivity() {
                 val (p1, profile) = slots.first()
                 if (gameId != null) bridge.applyPreset(gameId, p1, profile).also {
                     bridge.applyPlayers(gameId, slots.drop(1))
-                    // GameCube games: how the 4:3 picture fills the 16:9 screen.
-                    if (preset.controller == io.github.hiramrg.delphis.core.EmulatedController.GAMECUBE) bridge.applyScreen(gameId, prefs.screenFor(gameId))
+                    // GameCube games: how the 4:3 picture fills the 16:9 screen. By the game, not the controller: a Wii game
+                    // (Brawl) played with a GameCube controller has no Screen setting, and its aspect ratio is Dolphin's.
+                    if (io.github.hiramrg.delphis.core.GameDatabase.platformOf(gameId) == io.github.hiramrg.delphis.core.Platform.GAMECUBE) bridge.applyScreen(gameId, prefs.screenFor(gameId))
                     // Looks: the game's post-processing shader (Wii and GameCube).
                     if (prefs.looksEnabled) bridge.applyLook(gameId, prefs.lookFor(gameId))
                     // How sharp: Dolphin's internal resolution for this game.
