@@ -71,13 +71,7 @@ object DelphisCheck {
                 if (one) { act.exitHelperForPlay = false; act.exitHelperPrompt = {} } else DolphinExitService.openSettings(act)
             },
         )
-        // Installing Delphis' own updates
-        add(
-            if (runCatching { act.packageManager.canRequestPackageInstalls() }.getOrDefault(true)) Item(Level.OK, "Updates can be installed")
-            else Item(Level.FIX, "Updates: \"Install unknown apps\" isn't allowed", "Lets Delphis install its own updates.", "updates not allowed", "Fix") {
-                runCatching { act.updater.openInstallPermissionSettings() }
-            },
-        )
+        // (No check for "Install unknown apps": updates come from Obtainium or the Updates page, which asks when it needs to.)
         // Controller
         val pad = if (one) DeviceInfo.gamepads().firstOrNull() else null
         val checked = prefs.calibratedDeviceName

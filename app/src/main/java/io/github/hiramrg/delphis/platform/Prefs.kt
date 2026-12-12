@@ -184,10 +184,10 @@ class Prefs(context: Context) {
 
     /**
      * Save a Dolphin save state (the Quick Save slot) when Delphis closes a game, and load it
-     * again when Delphis starts that game. On by default.
+     * again when Delphis starts that game. Off by default.
      */
     var autoSaveResume: Boolean
-        get() = sp.getBoolean("auto_save_resume", true)
+        get() = sp.getBoolean("auto_save_resume", false)
         set(v) = sp.edit().putBoolean("auto_save_resume", v).apply()
 
     /** Per-game choice from the game's page, or the default (off for games that follow the real clock). */
